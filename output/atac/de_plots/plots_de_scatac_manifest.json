@@ -1,0 +1,382 @@
+{
+  "dataset": {
+    "embedding_key": "X_umap",
+    "groupby": "Clusters",
+    "groups": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8"
+    ],
+    "n_obs": 5159,
+    "n_vars": 67315
+  },
+  "differential_analysis": {
+    "motifs": {
+      "groups": 8,
+      "marker_rows": 32,
+      "n_features": 28,
+      "params": {
+        "bias": [],
+        "binarize": false,
+        "groupBy": "Clusters",
+        "k": 100,
+        "log2fcMode": "difference",
+        "maxCells": 200,
+        "normBy": "none",
+        "scaleTo": 10000.0,
+        "testMethod": "wilcoxon",
+        "useMatrix": "MotifMatrix"
+      },
+      "summary": [
+        {
+          "group": "1",
+          "n_down": 1,
+          "n_features": 28,
+          "n_significant": 23,
+          "n_up": 10
+        },
+        {
+          "group": "2",
+          "n_down": 9,
+          "n_features": 28,
+          "n_significant": 20,
+          "n_up": 0
+        },
+        {
+          "group": "3",
+          "n_down": 0,
+          "n_features": 28,
+          "n_significant": 10,
+          "n_up": 1
+        },
+        {
+          "group": "4",
+          "n_down": 4,
+          "n_features": 28,
+          "n_significant": 17,
+          "n_up": 0
+        },
+        {
+          "group": "5",
+          "n_down": 6,
+          "n_features": 28,
+          "n_significant": 14,
+          "n_up": 0
+        },
+        {
+          "group": "6",
+          "n_down": 1,
+          "n_features": 28,
+          "n_significant": 22,
+          "n_up": 13
+        },
+        {
+          "group": "7",
+          "n_down": 6,
+          "n_features": 28,
+          "n_significant": 18,
+          "n_up": 0
+        },
+        {
+          "group": "8",
+          "n_down": 1,
+          "n_features": 28,
+          "n_significant": 8,
+          "n_up": 0
+        }
+      ]
+    },
+    "peaks": {
+      "groups": 8,
+      "marker_rows": 71,
+      "n_features": 67315,
+      "params": {
+        "bias": [
+          "TSSEnrichment",
+          "log10(nFrags)"
+        ],
+        "binarize": false,
+        "groupBy": "Clusters",
+        "k": 100,
+        "log2fcMode": "ratio",
+        "maxCells": 200,
+        "normBy": "library_size",
+        "scaleTo": 10000.0,
+        "testMethod": "wilcoxon",
+        "useMatrix": "X"
+      },
+      "summary": [
+        {
+          "group": "1",
+          "n_down": 3969,
+          "n_features": 67315,
+          "n_significant": 10970,
+          "n_up": 6930
+        },
+        {
+          "group": "2",
+          "n_down": 533,
+          "n_features": 67315,
+          "n_significant": 1194,
+          "n_up": 660
+        },
+        {
+          "group": "3",
+          "n_down": 1,
+          "n_features": 67315,
+          "n_significant": 13,
+          "n_up": 11
+        },
+        {
+          "group": "4",
+          "n_down": 1040,
+          "n_features": 67315,
+          "n_significant": 2461,
+          "n_up": 1417
+        },
+        {
+          "group": "5",
+          "n_down": 2,
+          "n_features": 67315,
+          "n_significant": 3,
+          "n_up": 1
+        },
+        {
+          "group": "6",
+          "n_down": 2681,
+          "n_features": 67315,
+          "n_significant": 5549,
+          "n_up": 2851
+        },
+        {
+          "group": "7",
+          "n_down": 63,
+          "n_features": 67315,
+          "n_significant": 201,
+          "n_up": 138
+        },
+        {
+          "group": "8",
+          "n_down": 153,
+          "n_features": 67315,
+          "n_significant": 316,
+          "n_up": 163
+        }
+      ]
+    }
+  },
+  "h5ad": {
+    "bytes": 910100231,
+    "path": "output/atac/de_plots/plots_de_scatac.h5ad"
+  },
+  "input": {
+    "path": "testdata/atac/UVR-17-Q-ATAC.h5ad",
+    "size_bytes": 180953686
+  },
+  "motif_analysis": {
+    "focus_motif": "CEBPA_1",
+    "matrix_shape": [
+      5159,
+      28
+    ],
+    "motif_names": [
+      "EBF1_1",
+      "EBF1_2",
+      "CEBPA_1",
+      "CEBPA_2",
+      "CEBPA_3",
+      "SPI1_1",
+      "SPI1_2",
+      "GATA1_1",
+      "GATA1_2",
+      "GATA1_3",
+      "GATA1_4",
+      "GATA1_5",
+      "IRF4_1",
+      "IRF4_2",
+      "IRF4_3",
+      "PAX5_1",
+      "PAX5_2",
+      "PAX5_3",
+      "PAX5_4",
+      "PAX5_5",
+      "NFKB1_1",
+      "NFKB1_2",
+      "NFKB1_3",
+      "NFKB1_4",
+      "STAT1_1",
+      "STAT1_2",
+      "STAT1_3",
+      "STAT1_4"
+    ],
+    "motif_set": "cisbp",
+    "n_motifs": 28,
+    "top_motifs": [
+      "CEBPA_1",
+      "SPI1_2",
+      "SPI1_1",
+      "CEBPA_3",
+      "IRF4_1",
+      "CEBPA_2",
+      "GATA1_2",
+      "PAX5_1"
+    ]
+  },
+  "outputs": {
+    "figures": [
+      {
+        "bytes": 204925,
+        "path": "figures/positive_tf_regulators.png"
+      },
+      {
+        "bytes": 208257,
+        "path": "figures/positive_tf_regulators_volcano.png"
+      },
+      {
+        "bytes": 744825,
+        "path": "figures/embedding_clusters.png"
+      },
+      {
+        "bytes": 818366,
+        "path": "figures/embedding_focus_motif.png"
+      },
+      {
+        "bytes": 441442,
+        "path": "figures/motif_dotplot.png"
+      },
+      {
+        "bytes": 166724,
+        "path": "figures/motif_matrix.png"
+      },
+      {
+        "bytes": 294485,
+        "path": "figures/motif_violin.png"
+      },
+      {
+        "bytes": 329000,
+        "path": "figures/motif_groups.png"
+      },
+      {
+        "bytes": 235404,
+        "path": "figures/peak_groups.png"
+      },
+      {
+        "bytes": 240900,
+        "path": "figures/var_deviations.png"
+      },
+      {
+        "bytes": 133218,
+        "path": "figures/sequence_logo.png"
+      },
+      {
+        "bytes": 253130,
+        "path": "figures/peak_marker_heatmap.png"
+      },
+      {
+        "bytes": 689478,
+        "path": "figures/peak_marker_matrix_heatmap.png"
+      },
+      {
+        "bytes": 176167,
+        "path": "figures/motif_marker_heatmap.png"
+      },
+      {
+        "bytes": 353656,
+        "path": "figures/motif_de_heatmap.png"
+      },
+      {
+        "bytes": 376779,
+        "path": "figures/motif_enrichment_heatmap.png"
+      },
+      {
+        "bytes": 209730,
+        "path": "figures/motif_enrichment_scatter.png"
+      },
+      {
+        "bytes": 324249,
+        "path": "figures/browser_track.png"
+      }
+    ],
+    "manifest": "plots_de_scatac_manifest.json",
+    "skipped": [
+      {
+        "output": "fragment plots",
+        "reason": "disabled; pass --include-fragment-plots to enable"
+      }
+    ],
+    "tables": [
+      {
+        "bytes": 10629,
+        "path": "peak_de_markers.csv"
+      },
+      {
+        "bytes": 203,
+        "path": "peak_de_summary.csv"
+      },
+      {
+        "bytes": 4016,
+        "path": "motif_de_markers.csv"
+      },
+      {
+        "bytes": 4319,
+        "path": "motif_de_significance.csv"
+      },
+      {
+        "bytes": 4641,
+        "path": "motif_cluster_means.csv"
+      },
+      {
+        "bytes": 822,
+        "path": "top_variable_motifs.csv"
+      },
+      {
+        "bytes": 16277,
+        "path": "motif_enrichment.csv"
+      },
+      {
+        "bytes": 884,
+        "path": "positive_tf_regulators.csv"
+      }
+    ]
+  },
+  "positive_tf_regulators": {
+    "n_positive": 2,
+    "n_tfs": 8,
+    "params": {
+      "cor_threshold": 0.5,
+      "correlation_grouping": "knn_metacells",
+      "delta_quantile": 0.75,
+      "gene_matrix": "GeneScoreMatrix",
+      "group_by": "Clusters",
+      "k": 100,
+      "knn_iteration": 500,
+      "log2_norm_gene": true,
+      "log2_norm_motif": true,
+      "max_delta_grouping": "obs:Clusters",
+      "max_delta_threshold": 1.6129615485108766,
+      "motif_matrix": "MotifMatrix_z",
+      "n_correlation_groups": 334,
+      "n_groups": 8,
+      "n_max_delta_groups": 8,
+      "n_tfs": 8,
+      "overlap_cutoff": 0.8,
+      "padj_method": "bonferroni",
+      "padj_threshold": 0.01,
+      "reduced_dims": "X_lsi",
+      "seed": 1
+    },
+    "positive_tfs": [
+      "CEBPA",
+      "SPI1"
+    ],
+    "reason": null,
+    "status": "success"
+  },
+  "runtime_seconds": 139.971,
+  "status": "success"
+}

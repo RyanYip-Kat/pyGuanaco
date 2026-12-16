@@ -1,0 +1,1090 @@
+# pyGuanaco API Usage
+
+本文按分析任务介绍 `pyGuanaco` 的主要 API、关键参数、返回值和 AnnData 字段。
+示例使用仓库的真实测试数据和当前 `output/` 产物；文档中使用的稳定图片快照位于
+[`docs/assets/`](docs/assets/README.md)。
+
+> 项目入口、安装和完整流水线说明见 [`README.md`](README.md)，数据结构与视觉设计
+> 约束见 [`design.md`](design.md)。
+
+## 0. 环境与常用导入
+
+```bash
+uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ".[atac,export]"
+```
+
+```python
+import anndata as ad
+
+from pyguanaco import (
+    CellSelection,
+    SingleCellView,
+    get_marker_features,
+    get_marker_genes,
+    plot_dot,
+    plot_embedding,
+    plot_groups,
+    plot_matrix,
+    plot_violin,
+    run_test,
+)
+```
+
+## 1. 工作流与模块索引
+
+| 任务 | 主要 API | 关键结果 |
+|---|---|---|
+| 读取 10x ATAC | `read_10x_atac`、`process_10x_atac`、`validate_atac_adata` | AnnData / H5AD |
+| 统一数据视图 | `SingleCellView`、`CellSelection` | 子集表达/可及性、嵌入坐标 |
+| RNA/ATAC 可视化 | `plot_dot`、`plot_matrix`、`plot_embedding`、`plot_violin`、`plot_groups` | Plotly `Figure` |
+| marker 热图 | `marker_heatmap`、`plot_marker_heatmap` | Plotly heatmap |
+| 差异分析 | `get_marker_features`、`get_marker_genes` | marker 表、assay 数组 |
+| GeneScore / 插补 | `add_gene_score_matrix`、`add_impute_weights`、`impute_gene_scores` | `obsm` / `obsp` |
+| Motif 扫描与 deviation | `add_motif_annotations`、`add_bgd_peaks`、`add_deviations_matrix` | `varm`、`obsm["MotifMatrix_z"]` |
+| Motif 富集与 footprint | `motif_group_enrichment`、`add_footprints`、`plotFootprints` | 表格、Plotly 图 |
+| Peak→gene / co-accessibility | `annotate_peak_table`、`add_peak2gene_links`、`add_co_accessibility` | `uns` 关联表 |
+| Positive TF-Regulator | `identify_positive_tf_regulators`、`plot_tf_regulators` | TF 判定表、散点/火山图 |
+| 降维、聚类、轨迹 | `add_iterative_lsi`、`add_umap`、`add_clusters`、`add_trajectory` | `obsm` / `obs` / `uns` |
+| 拼图与导出 | `stack`、`build_report`、`write_report`、`save` | Plotly / HTML / PNG / JSON |
+
+## 2. AnnData 数据契约
+
+`pyGuanaco` 的计算函数直接接收 `AnnData`，不依赖 ArchPy 或 Arrow。
+
+| 字段 | 用途 | 典型名称 |
+|---|---|---|
+| `X` | RNA 表达矩阵或 ATAC peak counts | cells × features |
+| `layers` | 保留的计数/峰矩阵 | `PeakMatrix` |
+| `obs` | 样本、cluster、QC、pseudotime | `Clusters`、`n_fragments` |
+| `var` | peak 坐标或基因元数据 | `chrom`、`start`、`end` |
+| `obsm` | 降维、GeneScore、motif deviation | `X_lsi`、`X_umap`、`GeneScoreMatrix`、`MotifMatrix_z` |
+| `obsp` | 细胞图或 MAGIC 转移矩阵 | `MAGIC_weights` |
+| `varm` | peak × motif 匹配矩阵 | `Motif_matches` |
+| `uns` | 注释、参数和可序列化结果 | `gene_annotation`、`PositiveTFRegulators` |
+
+## 3. 数据读取、转换与视图
+
+### 3.1 10x ATAC 读取与转换
+
+```python
+from pyguanaco.io import (
+    process_10x_atac,
+    read_10x_atac,
+    validate_atac_adata,
+)
+
+adata = read_10x_atac(
+    "/home/ye/Data/UVR-17-Q-ATAC/outs",
+    matrix_kind="filtered",
+    gtf_path="../ArchPy/genome/gencode.v38.annotation.gtf",
+    genome_fasta="../ArchPy/genome/GRCh38.p13.genome.fa",
+)
+validate_atac_adata(adata)
+
+process_10x_atac(
+    "/home/ye/Data/UVR-17-Q-ATAC/outs",
+    "testdata/atac/UVR-17-Q-ATAC.h5ad",
+    matrix_kind="filtered",
+    min_peaks=0,
+    min_fragments=0,
+)
+```
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `matrix_kind` | `"filtered"` | 使用 Cell Ranger 过滤矩阵或 raw matrix |
+| `sample` | `None` | 覆盖样本名 |
+| `gtf_path` | `None` | 附加基因注释和最近基因 |
+| `genome_fasta` | `None` | 保存 FASTA 路径并附加参考信息 |
+| `min_peaks` / `min_fragments` | `0` | 细胞 QC 阈值 |
+
+转换后的 `obs` 包含 Cell Ranger QC、深度和聚类列；`obsm` 包含 `X_lsi`、
+`X_tsne` 和可选的 `X_cellranger_motifs`。
+
+### 3.2 SingleCellView 与 CellSelection
+
+`SingleCellView` 统一 RNA、ATAC 和 backed AnnData 的绘图读取接口。它只按请求
+读取目标特征，不会在初始化时物化完整矩阵。
+
+```python
+from pyguanaco import CellSelection, SingleCellView
+
+view = SingleCellView(adata, embedding_key="X_umap")
+
+selection = CellSelection(
+    ["cell_001", "cell_002"],
+    label="Candidate cells",
+)
+
+fig = plot_embedding(
+    view,
+    "Clusters",
+    selection=selection,
+    cmap="stallion",
+)
+```
+
+| API | 用途 |
+|---|---|
+| `SingleCellView(adata, modality=None, embedding_key="X_umap")` | 包装 RNA/ATAC AnnData 或 MuData 风格对象 |
+| `view.expression(genes)` | 仅读取指定基因/特征 |
+| `view.has_genome_track()` | 判断 ATAC 峰或基因组轨道数据是否可用 |
+| `CellSelection(cells, label=...)` | 在嵌入图和统计图中高亮细胞集合 |
+
+## 4. 绘图 API
+
+所有正式绘图函数返回 `plotly.graph_objects.Figure`，并统一应用
+`apply_plotly_theme()`。
+
+### 4.1 `plot_dot`
+
+```python
+fig = plot_dot(
+    view,
+    ["CD3D", "IL7R", "NKG7", "MS4A1", "CD14", "LYZ"],
+    "agg",
+    scale_by="gene",
+    dot_scale="sqrt",
+    color_clip=2.5,
+    show_values=True,
+)
+```
+
+| 参数 | 默认值 | 含义 |
+|---|---|---|
+| `genes` | 必填 | 待展示特征 |
+| `groupby` | 必填 | 细胞分组列 |
+| `scale_by` | `"gene"` | 按基因、按组或不标准化 |
+| `dot_scale` | `"sqrt"` | 点面积映射；推荐 `sqrt` |
+| `color_clip` | `2.5` | z-score 颜色截断范围 |
+| `show_values` | `False` | 在点内显示数值 |
+
+![RNA marker 表达与检测比例点图](docs/assets/rna-dotplot.png)
+
+*真实数据输出：`pipeline_rna.py` 的 marker dot plot。完整结果见
+[`output/rna/figures/dotplot_markers.png`](output/rna/figures/dotplot_markers.png)。*
+
+### 4.2 `plot_matrix`
+
+```python
+fig = plot_matrix(
+    view,
+    ["CD3D", "IL7R", "NKG7", "MS4A1"],
+    "agg",
+    scale_by="gene",
+    cmap="pyguanaco_zscore",
+    color_clip=2.5,
+)
+```
+
+`plot_matrix()` 与 `plot_dot()` 共享 `scale_by`、`color_clip` 和分组排序逻辑，
+但只使用颜色编码热图。
+
+### 4.3 `plot_embedding`
+
+```python
+group_fig = plot_embedding(
+    view,
+    "Clusters",
+    cmap="stallion",
+    point_size=3.0,
+)
+
+gene_fig = plot_embedding(
+    view,
+    "CD3D",
+    cmap="solarExtra",
+    selection=selection,
+)
+```
+
+`color` 可以是 `obs` 分类列、基因名、数值向量或 `pd.Series`。分类变量自动使用
+离散 stallion 色板，连续变量使用 `solarExtra` 或指定的连续色图。
+
+### 4.4 `plot_violin` 与内联统计
+
+```python
+fig = plot_violin(
+    view,
+    "CD3D",
+    "agg",
+    stats_mode="mode1",
+    correction="holm",
+    cmap="stallion",
+    group_order=["B", "CD4_T", "CD14_Mono", "NK"],
+)
+```
+
+| 参数 | 说明 |
+|---|---|
+| `stats_mode` | `"none"`、`"mode1"`、`"mode2"`、`"mode3"`、`"mode4"` |
+| `facet_by` | 分面列，配合 `mode2` |
+| `sample_key` | 样本 ID，用于伪批量 |
+| `pseudo_bulk` | 先在样本层面聚合再检验 |
+| `correction` | 多重比较方法，如 `"holm"` |
+
+![CD3D 分组小提琴图与内联统计](docs/assets/rna-violin.png)
+
+*小提琴图中的括号标注由 `plot_violin()` 与 `pyguanaco.stats` 自动生成。完整值
+见 [`output/rna/cd3d_pairwise_statistics.csv`](output/rna/cd3d_pairwise_statistics.csv)。*
+
+### 4.5 `plot_groups`
+
+`plot_groups()` 既支持表达矩阵，也支持 `obs` 元数据、`MotifMatrix` 和任意
+`obsm` 特征：
+
+```python
+fig = plot_groups(
+    adata,
+    feature="z:CEBPA_1",
+    groupby="Clusters",
+    color_by="MotifMatrix",
+    plot_as="violin",
+)
+```
+
+`plot_as` 可取 `"box"`、`"violin"` 或 `"jitter"`。
+
+### 4.6 差异 heatmap
+
+```python
+from pyguanaco import marker_heatmap, plot_marker_heatmap
+
+# 直接读取 peak DE result
+fig = marker_heatmap(
+    peak_de_result,
+    cut_off="FDR <= 0.05 & Log2FC >= 0.5",
+    scale_rows=True,
+    pal="solarExtra",
+)
+
+# 直接查看 AnnData 中任意特征
+fig = plot_marker_heatmap(
+    adata,
+    features=peak_features,
+    groupby="Clusters",
+    feature_labels={"chr9:107487151-107490633": "chr9:107487151-107490633 (KLF4)"},
+)
+```
+
+`feature_labels` 只影响显示，不改变底层矩阵查询。`plots_de_scatac.py` 会自动为
+peak 热图构造 `peak (gene)` 标签。
+
+![带基因名的 peak 差异 marker 热图](docs/assets/atac-peak-heatmap.png)
+
+*真实数据输出：行标签为 `peak (gene)`；数值来源为
+[`output/atac/de_plots/peak_de_markers.csv`](output/atac/de_plots/peak_de_markers.csv)。*
+
+## 5. 内联统计 API
+
+### 5.1 `run_test`
+
+```python
+from pyguanaco import export_stats, pairwise_tests, run_test
+
+result = run_test(
+    adata.obs["CD3D"].to_numpy(),
+    adata.obs["agg"].to_numpy(),
+    mode="mode1",
+)
+
+pairwise = pairwise_tests(
+    adata.obs["CD3D"].to_numpy(),
+    adata.obs["agg"].to_numpy(),
+    correction="holm",
+)
+
+export_stats([result, *pairwise], "output/rna/cd3d_statistics.json")
+```
+
+| `mode` | 统计方法 |
+|---|---|
+| `mode1` | 两组 Mann–Whitney U；多组 Kruskal–Wallis |
+| `mode2` | 每个 facet 内运行 `mode1` |
+| `mode3` | OLS：`formula="expression ~ C(group) + batch"` |
+| `mode4` | 线性混合效应模型 |
+
+`StatResult` 保存 `test`、`statistic`、`pvalue`、`pvalue_corrected`、
+`effect_size`、`n_obs`、`comparison` 和 `facets`，可直接调用
+`result.to_dict()`。
+
+## 6. 差异分析 API
+
+### 6.1 `get_marker_features`
+
+```python
+from pyguanaco.de import get_marker_features, get_marker_genes
+
+peak_de = get_marker_features(
+    atac_adata,
+    group_by="Clusters",
+    use_matrix="PeakMatrix",
+    test_method="wilcoxon",
+    max_cells=200,
+    norm_by=None,
+    bias=None,
+    verbose=False,
+)
+```
+
+| 参数 | 说明 |
+|---|---|
+| `group_by` | 分组列 |
+| `use_matrix` | `X`、`PeakMatrix`、`GeneScoreMatrix`、`GeneScoreMatrix_imputed`、`MotifMatrix` 或 layer 名 |
+| `test_method` | `"wilcoxon"`、`"ttest"`、`"binomial"` |
+| `bias` | 背景匹配协变量；`None` 时自动使用可用 QC 列 |
+| `norm_by` | `None` 自动处理计数矩阵；也可指定分组总计数 |
+| `max_cells` | 每组最大抽样细胞数 |
+
+返回结构：
+
+```python
+{
+    "features": DataFrame,
+    "groups": list[str],
+    "assays": {
+        "Log2FC": ndarray,
+        "Mean": ndarray,
+        "MeanBGD": ndarray,
+        "MeanDiff": ndarray,
+        "Pval": ndarray,
+        "FDR": ndarray,
+        "AUC": ndarray,
+    },
+    "match_info": dict,
+    "params": dict,
+}
+```
+
+### 6.2 `get_marker_genes`
+
+```python
+markers = get_marker_genes(
+    peak_de,
+    group_name="1",
+    fdr_threshold=0.05,
+    log2fc_threshold=0.5,
+    top_n=20,
+    direction="up",
+)
+```
+
+对于 peak 结果，可以使用 `annotate_peak_table()` 增加 `gene` 列：
+
+```python
+from pyguanaco.footprinting import annotate_peak_table
+
+markers = annotate_peak_table(
+    atac_adata,
+    markers,
+    peak_column="name",
+    max_dist=100_000,
+    max_genes=3,
+)
+```
+
+## 7. Matrices API
+
+### 7.1 GeneScoreMatrix
+
+```python
+from pyguanaco import add_gene_score_matrix, get_gene_scores
+
+add_gene_score_matrix(
+    atac_adata,
+    use_matrix="PeakMatrix",
+    max_dist=100_000,
+    distance_decay=25_000.0,
+)
+
+genes = get_gene_scores(
+    atac_adata,
+    ["CEBPA", "GATA1", "SPI1"],
+    matrix_name="GeneScoreMatrix",
+    log_norm=True,
+)
+```
+
+结果字段：
+
+| 字段 | 内容 |
+|---|---|
+| `obsm["GeneScoreMatrix"]` | 稀疏 cells × genes 矩阵 |
+| `uns["GeneScoreMatrix_names"]` | 基因名 |
+| `uns["GeneScoreMatrix_gene_ids"]` | Ensembl/源注释 ID |
+| `uns["GeneScoreMatrix_params"]` | `max_dist`、`distance_decay` 等 |
+
+### 7.2 MAGIC 插补
+
+```python
+from pyguanaco import add_impute_weights, impute_gene_scores
+
+add_impute_weights(
+    atac_adata,
+    reduced_dims="X_lsi",
+    td=3,
+    k=15,
+    ka=4,
+)
+
+imputed = impute_gene_scores(
+    atac_adata,
+    matrix_name="GeneScoreMatrix",
+    weights_name="MAGIC",
+)
+```
+
+结果写入 `obsp["MAGIC_weights"]` 和 `obsm["GeneScoreMatrix_imputed"]`，不会覆盖
+`adata.X` 或原始 `GeneScoreMatrix`。
+
+### 7.3 TileMatrix 与读取辅助函数
+
+```python
+from pyguanaco import (
+    add_tile_matrix,
+    color_by_gene_score,
+    get_gene_indices,
+    get_gene_names,
+)
+
+add_tile_matrix(
+    atac_adata,
+    chrom_lengths={"chr1": 248_956_422},
+    fragments_path="fragments.tsv.gz",
+    tile_size=500,
+)
+
+names = get_gene_names(atac_adata)
+indices = get_gene_indices(atac_adata, ["CEBPA", "GATA1"])
+values = color_by_gene_score(atac_adata, "CEBPA", imputed=True)
+```
+
+`add_tile_matrix()` 直接读取 10x fragments，两个片段端点按 tile 计数并写入
+`obsm["TileMatrix"]`；不需要 Arrow 文件。
+
+## 8. Motif、footprint 与调控 API
+
+### 8.1 基因与 motif 注释
+
+```python
+from pyguanaco import (
+    add_motif_annotations,
+    attach_gene_annotation,
+    attach_motif_positions,
+    load_gtf_genes,
+    load_motif_database,
+)
+
+genes = load_gtf_genes(
+    "../ArchPy/genome/gencode.v38.annotation.gtf",
+    genes=["CEBPA", "GATA1", "SPI1", "PAX5", "IRF4"],
+)
+attach_gene_annotation(
+    atac_adata,
+    "../ArchPy/genome/gencode.v38.annotation.gtf",
+    genes=genes,
+    genome_fasta="../ArchPy/genome/GRCh38.p13.genome.fa",
+)
+
+add_motif_annotations(
+    atac_adata,
+    motif_set="cisbp",
+    species="human",
+    name="Motif",
+    genome_fasta="../ArchPy/genome/GRCh38.p13.genome.fa",
+    cut_off=1e-4,
+)
+```
+
+`load_motif_database()` 返回 `PWMatrix` 列表；`add_motif_annotations()` 扫描峰序列
+并写入 `varm["Motif_matches"]` 和 `uns["Motif_motif_names"]`。
+
+### 8.2 背景峰与 motif deviation
+
+```python
+from pyguanaco import (
+    add_bgd_peaks,
+    add_deviations_matrix,
+    get_motif_deviations,
+    plot_var_deviations,
+)
+from pyguanaco.footprinting import get_var_deviations
+
+add_bgd_peaks(
+    atac_adata,
+    genome_fasta="../ArchPy/genome/GRCh38.p13.genome.fa",
+    n_iterations=50,
+    seed=1,
+)
+add_deviations_matrix(
+    atac_adata,
+    peak_annotation="Motif",
+    matrix_name="MotifMatrix",
+)
+z = get_motif_deviations(atac_adata, assay="z")
+variable = get_var_deviations(
+    atac_adata,
+    name="MotifMatrix",
+    plot=False,
+)
+variability_fig = plot_var_deviations(variable, n=20)
+```
+
+| API | 输出 |
+|---|---|
+| `add_bgd_peaks` | `uns["background_peaks"]` |
+| `add_deviations_matrix` | `obsm["MotifMatrix_z"]`、`MotifMatrix_deviations` |
+| `get_motif_deviations` | cells × motifs DataFrame |
+| `get_var_deviations` | motif 方差排行表 |
+
+![motif activity 点图](docs/assets/atac-motif-dotplot.png)
+
+*motif activity 点图，数据来自 [`output/atac/de_plots/motif_cluster_means.csv`](output/atac/de_plots/motif_cluster_means.csv)。*
+
+### 8.3 Motif 富集
+
+```python
+from pyguanaco.footprinting import (
+    motif_group_enrichment,
+    peak_anno_enrichment,
+)
+from pyguanaco import (
+    plot_enrich_heatmap,
+    plot_enrichment_scatter,
+    plot_motif_enrich_heatmap,
+)
+
+enrichment = motif_group_enrichment(
+    atac_adata,
+    groupby="Clusters",
+    peak_annotation="Motif",
+    fdr_cutoff=0.1,
+    mean_diff=0.1,
+)
+
+heatmap = plot_motif_enrich_heatmap(
+    enrichment,
+    n=20,
+    cut_off=2.0,
+    label_rows=True,
+)
+scatter = plot_enrichment_scatter(
+    enrichment,
+    group="1",
+    top_n=15,
+)
+```
+
+`motif_group_enrichment()` 返回 `motif_names`、`groups` 和 assays；
+`peak_anno_enrichment()` 可直接接收 `get_marker_features()` 的结果字典。
+
+| 富集绘图 API | 用途 |
+|---|---|
+| `plot_motif_enrich_heatmap` | motif × cluster 的 `-log10(FDR)` 热图 |
+| `plot_enrichment_scatter` | 单个 cluster 的富集排名散点 |
+| `plot_enrich_heatmap` | 任意 group × motif 数值表的聚类热图 |
+
+### 8.4 Footprint 与 Tn5 bias
+
+```python
+from pyguanaco.footprinting import (
+    add_footprints,
+    get_footprints,
+    normalize_footprints,
+    plotFootprints,
+)
+
+add_footprints(
+    atac_adata,
+    motifs=["CEBPA", "GATA1", "SPI1"],
+    group_by="Clusters",
+    flank=250,
+    bin_size=1,
+    normalization="Subtract",
+    flank_norm=50,
+)
+
+footprints = get_footprints(atac_adata)
+figure = plotFootprints(atac_adata, motifs=["CEBPA", "GATA1", "SPI1"])
+```
+
+![motif footprint 与 Tn5 bias 校正结果](docs/assets/atac-motif-footprints.png)
+
+*图展示 `raw`、`bias` 和 `normalized` footprint。数值结果保存在
+[`output/atac/motif_footprints.csv`](output/atac/motif_footprints.csv) 和 H5AD
+`uns["Footprints_*"]` 中。*
+
+### 8.5 基因组轨道与片段 QC
+
+```python
+from pyguanaco import (
+    plot_browser_track,
+    plot_fragment_sizes,
+    plot_tss_enrichment,
+)
+
+track = plot_browser_track(
+    atac_adata,
+    region="chr19:33252533-33352533",
+    group_by="Clusters",
+)
+fragment_sizes = plot_fragment_sizes(atac_adata, group_by="Clusters")
+tss_enrichment = plot_tss_enrichment(
+    atac_adata,
+    group_by="Clusters",
+    flank=2000,
+    norm=100,
+)
+```
+
+| API | 返回 | 说明 |
+|---|---|---|
+| `plot_fragment_sizes(..., return_df=True)` | DataFrame | 按 group 汇总片段长度分布 |
+| `plot_tss_enrichment(..., return_df=True)` | DataFrame | 按 group 汇总 TSS 周围归一化信号 |
+| `plot_browser_track` | Plotly Figure | peak 热图、motif 和 GTF 轨道 |
+| `plot_track` | Plotly Figure 或 IGV 包装器 | `mode="static"` 或 `mode="interactive"` |
+
+![CEBPA 位点基因组轨道](docs/assets/atac-track.png)
+
+*`plot_track` / `plot_browser_track` 的 ATAC 峰、motif 位点和基因模型轨道。*
+
+### 8.6 Motif PWM、序列 logo 与位点查询
+
+```python
+from pyguanaco import (
+    attach_motif_positions,
+    get_matches,
+    get_peak_annotation,
+    plot_sequence_logo,
+    query_motifs_in_peaks,
+)
+from pyguanaco.footprinting import get_motif_pwm_matrix
+
+matches = get_matches(atac_adata, name="Motif")
+annotation = get_peak_annotation(atac_adata, "Motif")
+pwm = get_motif_pwm_matrix(atac_adata, "CEBPA_1", name="Motif")
+logo = plot_sequence_logo(pwm, motif_name="CEBPA_1")
+
+hits = query_motifs_in_peaks(
+    atac_adata,
+    peaks=atac_adata.var_names[:20],
+    name="Motif",
+)
+attach_motif_positions(
+    atac_adata,
+    motifs=["CEBPA", "SPI1"],
+    name="Motif",
+)
+```
+
+| API | 返回/写入 |
+|---|---|
+| `get_matches` | peak × motif 稀疏匹配矩阵 |
+| `get_peak_annotation` | motif 名称、ID、参数、TF 名称 |
+| `get_motif_pwms` / `get_motif_pwm_matrix` | `PWMatrix` 或用于 logo 的矩阵 |
+| `query_motifs_in_peaks` | 指定 peak/motif 的位点表 |
+| `attach_motif_positions` | 将 motif 位点写入 `uns`，供轨道图使用 |
+
+## 9. Peak→gene、Co-accessibility 与 Positive TF
+
+### 9.1 Peak 注释
+
+```python
+from pyguanaco.footprinting import annotate_peak_genes, annotate_peak_table
+
+peak_genes = annotate_peak_genes(
+    atac_adata,
+    peaks=["chr9:107487151-107490633"],
+    max_dist=100_000,
+    max_genes=3,
+)
+
+peak_table = annotate_peak_table(
+    atac_adata,
+    peak_table,
+    peak_column="name",
+    gene_column="gene",
+)
+```
+
+优先级为：peak 与 gene body/promoter 重叠的基因 → summit 附近基因 → 
+`adata.var["nearest_gene"]` 回退。多个基因以 `;` 连接。
+
+```text
+chr9:107487151-107490633 → KLF4
+```
+
+### 9.2 Peak–gene 相关与 co-accessibility
+
+```python
+from pyguanaco import (
+    add_co_accessibility,
+    add_peak2gene_links,
+    get_co_accessibility,
+    get_peak2gene_links,
+    plot_peak2gene_heatmap,
+)
+
+add_peak2gene_links(
+    atac_adata,
+    gene_adata=rna_adata,
+    gtf_path="../ArchPy/genome/gencode.v38.annotation.gtf",
+    groupby="Clusters",
+)
+links = get_peak2gene_links(atac_adata, cor_cutoff=0.45)
+peak2gene_fig = plot_peak2gene_heatmap(atac_adata)
+
+add_co_accessibility(
+    atac_adata,
+    reduced_dims="X_lsi",
+    cor_cutoff=0.75,
+    k=100,
+    knn_iteration=500,
+)
+coaccess = get_co_accessibility(atac_adata, cor_cutoff=0.5)
+```
+
+### 9.3 Positive TF-Regulator
+
+```python
+from pyguanaco.footprinting import (
+    correlate_matrices,
+    get_group_se,
+    get_positive_tf_regulators,
+    identify_positive_tf_regulators,
+)
+from pyguanaco import plot_tf_regulators
+
+se_motif = get_group_se(atac_adata, "MotifMatrix", "Clusters")
+cor_gsm_mm = correlate_matrices(
+    atac_adata,
+    "GeneScoreMatrix",
+    "MotifMatrix",
+    groupby=None,
+    reduced_dims="X_lsi",
+    log2_norm1=True,
+    log2_norm2=True,
+)
+
+result = identify_positive_tf_regulators(
+    atac_adata,
+    group_by="Clusters",
+    reduced_dims="X_lsi",
+    gene_matrix="GeneScoreMatrix",
+    motif_matrix="MotifMatrix",
+)
+
+positive = get_positive_tf_regulators(atac_adata, only_positive=True)
+fig = plot_tf_regulators(atac_adata, x="neg_log10_padj")
+```
+
+算法与 ArchR 对齐：
+
+1. `max_delta` 使用 `group_by` 的 cluster 均值；
+2. 相关性使用 `reduced_dims` 上随机抽样、按 `overlap_cutoff` 去除重叠的 KNN
+   metacell；
+3. `correlate_matrices` 默认使用 Bonferroni 校正；
+4. 按 `|cor|` 排序，每个 TF 只保留绝对相关性最大的 motif variant；
+5. 同时满足 `cor > 0.5`、`padj < 0.01`、`max_delta > quantile(0.75)` 才标记为
+   `YES`。
+
+当前真实数据的 Positive TF 结果：
+
+| TF | Motif | Gene | cor | Bonferroni padj | maxDelta | TFRegulator |
+|---|---|---|---:|---:|---:|---|
+| CEBPA | CEBPA_1 | CEBPA | 0.8401 | 9.41e-89 | 3.583 | YES |
+| SPI1 | SPI1_2 | SPI1 | 0.6911 | 2.73e-47 | 3.199 | YES |
+| PAX5 | PAX5_1 | PAX5 | 0.6068 | 1.59e-33 | 0.750 | NO |
+| IRF4 | IRF4_2 | IRF4 | 0.3480 | 1.69e-09 | 1.062 | NO |
+
+![Positive TF 相关性与 maxDelta 散点图](docs/assets/positive-tf-regulators.png)
+
+![Positive TF 火山图](docs/assets/positive-tf-regulators-volcano.png)
+
+`plot_tf_regulators()` 只对 `YES` 绘制直接文字标注：
+
+```text
+CEBPA
+Motif: CEBPA_1
+Gene: CEBPA
+```
+
+完整结果见
+[`output/atac/de_plots/positive_tf_regulators.csv`](output/atac/de_plots/positive_tf_regulators.csv)。
+
+## 10. scATAC 降维、聚类与轨迹
+
+```python
+from pyguanaco.clustering import add_clusters
+from pyguanaco.reduction import add_harmony, add_iterative_lsi, add_umap
+from pyguanaco.trajectory import (
+    add_trajectory,
+    get_trajectory,
+    plot_trajectory,
+    plot_trajectory_heatmap,
+)
+
+add_iterative_lsi(
+    atac_adata,
+    use_matrix="PeakMatrix",
+    name="IterativeLSI",
+    iterations=2,
+    var_features=25_000,
+)
+add_harmony(
+    atac_adata,
+    reduced_dims="IterativeLSI",
+    group_by="Sample",
+    name="Harmony",
+)
+add_umap(
+    atac_adata,
+    reduced_dims="Harmony",
+    name="UMAP",
+)
+add_clusters(
+    atac_adata,
+    reduced_dims="Harmony",
+    name="Clusters",
+)
+
+add_trajectory(
+    atac_adata,
+    name="Trajectory",
+    trajectory=["C1", "C2", "C3"],
+    group_by="Clusters",
+    embedding="X_umap",
+)
+
+traj = get_trajectory(
+    atac_adata,
+    name="Trajectory",
+    use_matrix="MotifMatrix",
+)
+embedding_fig = plot_trajectory(
+    atac_adata,
+    trajectory="Trajectory",
+    embedding="X_umap",
+)
+heatmap_fig = plot_trajectory_heatmap(traj, max_bins=100)
+```
+
+![轨迹嵌入与 CEBPA motif 曲线](docs/assets/atac-trajectory-embedding.png)
+
+*图片来自完整 `pipeline_atac.py`，该流程将 `PipelineTrajectory` 映射到
+`X_pipeline_umap`。对上例而言，`plot_trajectory()` 会把 `Trajectory` 映射到
+`X_umap` 并绘制 motif 沿 pseudotime 的平滑曲线。*
+
+![motif 轨迹热图](docs/assets/atac-trajectory-heatmap.png)
+
+*`plot_trajectory_heatmap()` 将每个特征的 pseudotime 轨迹分成 bins 并排序。*
+
+| 函数 | 写入字段 |
+|---|---|
+| `add_iterative_lsi` | `obsm[name]`、`uns["<name>_params"]` |
+| `add_harmony` | `obsm[name]` |
+| `add_umap` / `add_tsne` | `obsm["X_umap"]` / `obsm["X_tsne"]` |
+| `add_clusters` | `obs[name]`，分类类型 |
+| `add_trajectory` | `obs[name]`、`uns["<name>_trajectory_*"]` |
+| `get_trajectory` | `TrajectoryMatrix` |
+
+## 11. 组合、报告与导出
+
+```python
+from pyguanaco import (
+    build_report,
+    export_stats,
+    save,
+    stack,
+    write_report,
+)
+
+combined = stack(
+    [dot_fig, embedding_fig, violin_fig, heatmap_fig],
+    ncols=2,
+    title="pyGuanaco overview",
+)
+
+save(combined, "output/overview.png", format="png")
+save(combined, "output/overview.html", format="html")
+
+html = build_report(
+    {"dot": dot_fig, "embedding": embedding_fig},
+    title="pyGuanaco report",
+)
+write_report(
+    "output/report.png",
+    {"dot": dot_fig, "embedding": embedding_fig},
+    title="pyGuanaco report",
+    stat_results=[result],
+)
+export_stats([result], "output/statistics.json")
+```
+
+| API | 返回/输出 |
+|---|---|
+| `stack(figures, ncols=2)` | 合成后的 Plotly Figure |
+| `build_report(figures)` | 可保存的 HTML 报告字符串 |
+| `write_report(path, figures)` | 按后缀写 HTML/PNG 报告，返回 `Path` |
+| `save(fig, path, format=...)` | 写出 SVG/PNG/PDF/HTML |
+| `export_stats(results, path)` | JSON 统计审计文件 |
+
+静态 SVG/PNG/PDF 导出需要可用的 Kaleido 与 Chromium/Chrome。HTML 导出不依赖
+浏览器。若浏览器不在默认 PATH 中，可设置 `BROWSER_PATH=/path/to/chrome`
+再运行导出。
+
+## 12. 配色与主题
+
+```python
+from pyguanaco import (
+    apply_plotly_theme,
+    continuous_cmap,
+    continuous_palette,
+    get_cmap,
+    get_discrete_colors,
+    list_colormaps,
+)
+
+print(list_colormaps())
+colors = get_discrete_colors("stallion", n=8)
+stops = continuous_palette("solarExtra")
+cmap = continuous_cmap("solarExtra")
+apply_plotly_theme(fig, base_size=10, grid=False)
+```
+
+| 类型 | 默认/常用值 |
+|---|---|
+| 离散色板 | `stallion` |
+| 连续色板 | `solarExtra`、`blueYellow`、`comet`、`greyMagma` |
+| z-score 发散色图 | `pyguanaco_zscore` |
+| 主题 | 白底、细坐标轴、无默认网格、统一字体 |
+
+## 13. 主 API 覆盖清单
+
+| 模块 | API |
+|---|---|
+| IO | `read_10x_atac`、`process_10x_atac`、`validate_atac_adata`、`save`、`export_stats` |
+| 视图 | `SingleCellView`、`CellSelection` |
+| 绘图 | `plot_embedding`、`plot_dot`、`plot_matrix`、`plot_violin`、`plot_groups`、`marker_heatmap`、`plot_marker_heatmap`、`plot_enrich_heatmap`、`plot_enrichment_scatter`、`plot_motif_enrich_heatmap`、`plot_peak2gene_heatmap`、`plot_tf_regulators`、`plot_var_deviations`、`plot_track`、`plot_browser_track`、`plot_fragment_sizes`、`plot_tss_enrichment`、`plot_sequence_logo` |
+| 统计 | `run_test`、`pairwise_tests`、`StatResult` |
+| 差异分析 | `get_marker_features`、`get_marker_genes` |
+| 矩阵 | `add_gene_score_matrix`、`get_gene_scores`、`get_gene_names`、`get_gene_indices`、`color_by_gene_score`、`add_impute_weights`、`get_impute_weights`、`impute_matrix`、`impute_gene_scores`、`add_tile_matrix` |
+| Motif/注释 | `load_gtf_genes`、`attach_gene_annotation`、`load_motif_database`、`add_motif_annotations`、`add_bgd_peaks`、`add_deviations_matrix`、`get_motif_deviations`、`get_var_deviations`、`get_matches`、`get_peak_annotation`、`get_motif_pwms`、`get_motif_pwm_matrix`、`query_motifs_in_peaks`、`attach_motif_positions`、`motif_group_enrichment`、`peak_anno_enrichment` |
+| Footprint | `add_footprints`、`normalize_footprints`、`get_footprints`、`plotFootprints` |
+| 调控关联 | `annotate_peak_genes`、`annotate_peak_table`、`add_peak2gene_links`、`get_peak2gene_links`、`add_co_accessibility`、`get_co_accessibility`、`get_group_se`、`correlate_matrices`、`identify_positive_tf_regulators`、`get_positive_tf_regulators` |
+| 降维/聚类/轨迹 | `add_iterative_lsi`、`add_harmony`、`add_opt_harmony`、`add_umap`、`add_tsne`、`add_clusters`、`add_trajectory`、`add_slingshot_trajectories`、`get_trajectory`、`correlate_trajectories`、`plot_trajectory`、`plot_trajectory_heatmap` |
+| 组合导出 | `stack`、`build_report`、`write_report`、`save`、`export_stats` |
+
+## 14. 常见输出文件
+
+| 文件 | 产生方式 | 用途 |
+|---|---|---|
+| `peak_de_markers.csv` | `plots_de_scatac.py` | peak DE 与 gene 注释 |
+| `positive_tf_regulators.csv` | `plots_de_scatac.py` | Positive TF 判定 |
+| `motif_cluster_means.csv` | motif deviation | motif × cluster 均值 |
+| `motif_footprints.csv` | `add_footprints` | raw/bias/normalized footprint |
+| `trajectory_pseudotime.csv` | `add_trajectory` | 细胞 pseudotime |
+| `trajectory_heatmap.csv` | `get_trajectory` | 特征 × pseudotime bins |
+| `pipeline_lsi_variance.csv` | `add_iterative_lsi` | LSI 方差解释度 |
+| `pipeline_manifest.json` | pipeline | 参数、输入、输出和状态 |
+
+## 15. 两个可直接改写的完整示例
+
+### 15.1 RNA：marker + 嵌入 + 统计
+
+```python
+import anndata as ad
+from pyguanaco import (
+    SingleCellView,
+    get_marker_features,
+    get_marker_genes,
+    marker_heatmap,
+    plot_dot,
+    plot_embedding,
+    plot_violin,
+)
+
+adata = ad.read_h5ad("testdata/pbmc3k_refdata.h5ad", backed="r")
+view = SingleCellView(adata, embedding_key="X_umap")
+
+de = get_marker_features(
+    adata,
+    group_by="agg",
+    use_matrix="X",
+    test_method="wilcoxon",
+    bias=[],
+)
+markers = get_marker_genes(de, "CD4_T", top_n=20)
+
+dot = plot_dot(
+    view,
+    ["CD3D", "IL7R", "NKG7", "MS4A1", "CD14", "LYZ"],
+    "agg",
+    show_values=True,
+)
+embedding = plot_embedding(view, "agg")
+violin = plot_violin(view, "CD3D", "agg", stats_mode="mode1")
+heatmap = marker_heatmap(de, cut_off="FDR <= 0.05 & Log2FC >= 0.5")
+```
+
+### 15.2 ATAC：差异、motif、Positive TF 与轨迹
+
+```python
+import anndata as ad
+from pyguanaco import (
+    add_gene_score_matrix,
+    get_marker_features,
+    plot_tf_regulators,
+)
+from pyguanaco.clustering import add_clusters
+from pyguanaco.footprinting import (
+    add_bgd_peaks,
+    add_deviations_matrix,
+    add_motif_annotations,
+    identify_positive_tf_regulators,
+)
+from pyguanaco.reduction import add_iterative_lsi, add_umap
+from pyguanaco.trajectory import add_trajectory, get_trajectory, plot_trajectory, plot_trajectory_heatmap
+
+adata = ad.read_h5ad("testdata/atac/UVR-17-Q-ATAC.h5ad")
+
+add_iterative_lsi(adata, use_matrix="PeakMatrix", name="IterativeLSI")
+add_umap(adata, reduced_dims="IterativeLSI", name="UMAP")
+add_clusters(adata, reduced_dims="X_umap", name="Clusters")
+
+peak_de = get_marker_features(
+    adata,
+    group_by="Clusters",
+    use_matrix="PeakMatrix",
+    bias=None,
+)
+add_motif_annotations(
+    adata,
+    motif_set="cisbp",
+    species="human",
+    name="Motif",
+)
+add_bgd_peaks(adata, n_iterations=50)
+add_deviations_matrix(adata, peak_annotation="Motif")
+add_gene_score_matrix(adata, use_matrix="PeakMatrix")
+
+trajectory_groups = adata.obs["Clusters"].cat.categories[:3].tolist()
+add_trajectory(
+    adata,
+    name="Trajectory",
+    trajectory=trajectory_groups,
+    group_by="Clusters",
+    embedding="X_umap",
+)
+traj = get_trajectory(adata, name="Trajectory", use_matrix="MotifMatrix")
+plot_trajectory(adata, trajectory="Trajectory", embedding="X_umap")
+plot_trajectory_heatmap(traj)
+
+tf = identify_positive_tf_regulators(
+    adata,
+    group_by="Clusters",
+    reduced_dims="IterativeLSI",
+)
+plot_tf_regulators(adata, x="neg_log10_padj")
+```

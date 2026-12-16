@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+testdata/*_prepared.h5ad
+testdata/*.h5ad
+testdata/**/*.h5ad
+output/**/*.h5ad
+outputs/**/*.h5ad
+codex_resume.log

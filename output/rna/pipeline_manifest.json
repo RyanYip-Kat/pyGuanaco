@@ -1,0 +1,140 @@
+{
+  "dataset": {
+    "embedding_key": "X_umap",
+    "groupby": "agg",
+    "n_groups": 9,
+    "n_obs": 16861,
+    "n_vars": 20729,
+    "obs_columns": [
+      "orig.ident",
+      "nCount_RNA",
+      "nFeature_RNA",
+      "celltype.l2",
+      "agg",
+      "dataset",
+      "leiden"
+    ]
+  },
+  "genome_track": {
+    "available": false,
+    "note": "Input is RNA-only; ATAC/genome track skipped"
+  },
+  "input": {
+    "path": "testdata/pbmc3k_refdata.h5ad",
+    "size_bytes": 595804504
+  },
+  "outputs": {
+    "figures": [
+      {
+        "bytes": 605851,
+        "path": "figures/dotplot_markers.png"
+      },
+      {
+        "bytes": 234868,
+        "path": "figures/matrix_markers.png"
+      },
+      {
+        "bytes": 1661110,
+        "path": "figures/embedding_cd3d_selection.png"
+      },
+      {
+        "bytes": 1099739,
+        "path": "figures/embedding_agg.png"
+      },
+      {
+        "bytes": 276523,
+        "path": "figures/violin_cd3d_by_agg.png"
+      },
+      {
+        "bytes": 2833482,
+        "path": "figures/overview_combined.png"
+      }
+    ],
+    "manifest": "pipeline_manifest.json",
+    "results": [
+      {
+        "bytes": 16096,
+        "path": "selected_cells.csv"
+      },
+      {
+        "bytes": 312,
+        "path": "group_summary.csv"
+      },
+      {
+        "bytes": 5060,
+        "path": "marker_group_statistics.csv"
+      },
+      {
+        "bytes": 3168,
+        "path": "cd3d_pairwise_statistics.csv"
+      },
+      {
+        "bytes": 3078,
+        "path": "cd3d_statistics.json"
+      },
+      {
+        "bytes": 8678223,
+        "path": "report.png"
+      }
+    ]
+  },
+  "parameters": {
+    "color_clip": 2.5,
+    "correction": "holm",
+    "covariate": "orig.ident",
+    "focus_gene": "CD3D",
+    "markers_requested": [
+      "CD3D",
+      "IL7R",
+      "NKG7",
+      "GNLY",
+      "MS4A1",
+      "CD14",
+      "FCGR3A",
+      "LYZ",
+      "FCER1A",
+      "PPBP"
+    ],
+    "markers_used": [
+      "CD3D",
+      "IL7R",
+      "NKG7",
+      "GNLY",
+      "MS4A1",
+      "CD14",
+      "FCGR3A",
+      "LYZ",
+      "FCER1A",
+      "PPBP"
+    ],
+    "selected_cells": 200,
+    "selection_cutoff": 2.4724315919544724,
+    "top_n_selection": 200,
+    "violin_groups": [
+      "B",
+      "CD4_T",
+      "CD14_Mono",
+      "NK"
+    ]
+  },
+  "pipeline": "pipeline_rna.py",
+  "runtime_seconds": 35.557,
+  "statistics": {
+    "kruskal_wallis_pvalue": 0.0,
+    "kruskal_wallis_statistic": 11990.341461891356,
+    "kruskal_wallis_test": "Kruskal-Wallis",
+    "ols_formula": "expression ~ C(agg) + C(batch)",
+    "pairwise_comparisons": 36
+  },
+  "status": "success",
+  "title": "PBMC RNA Pipeline Report",
+  "versions": {
+    "anndata": "0.13.5",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "plotly": "7.1.0",
+    "pyguanaco": "0.1.0",
+    "python": "3.12.2",
+    "statsmodels": "0.15.0"
+  }
+}

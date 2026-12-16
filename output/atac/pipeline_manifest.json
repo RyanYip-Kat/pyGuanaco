@@ -1,0 +1,321 @@
+{
+  "dataset": {
+    "embedding_key": "X_umap",
+    "groupby": "Clusters",
+    "n_groups": 8,
+    "n_obs": 5159,
+    "n_vars": 67315,
+    "obsm": [
+      "X_cellranger_motifs",
+      "X_lsi",
+      "X_tsne",
+      "X_umap",
+      "MotifMatrix_z",
+      "MotifMatrix_deviations",
+      "PipelineLSI",
+      "X_pipeline_umap"
+    ]
+  },
+  "footprints": {
+    "fragments_path": "/home/ye/Data/UVR-17-Q-ATAC/outs/fragments.tsv.gz",
+    "groups": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8"
+    ],
+    "motifs": [
+      "CEBPA_1",
+      "SPI1_2",
+      "SPI1_1",
+      "CEBPA_3",
+      "IRF4_1",
+      "CEBPA_2",
+      "GATA1_2",
+      "PAX5_1"
+    ],
+    "n_positions": 501,
+    "name": "Footprints",
+    "normalization": "Subtract",
+    "status": "success"
+  },
+  "input": {
+    "path": "testdata/atac/UVR-17-Q-ATAC.h5ad",
+    "size_bytes": 180953686
+  },
+  "motif_analysis": {
+    "background_peaks": [
+      67315,
+      20
+    ],
+    "cluster_enrichment_rows": 160,
+    "deviation_shape": [
+      5159,
+      28
+    ],
+    "focus_motif": "CEBPA_1",
+    "motif_matches_nnz": 414663,
+    "motif_names": [
+      "EBF1_1",
+      "EBF1_2",
+      "CEBPA_1",
+      "CEBPA_2",
+      "CEBPA_3",
+      "SPI1_1",
+      "SPI1_2",
+      "GATA1_1",
+      "GATA1_2",
+      "GATA1_3",
+      "GATA1_4",
+      "GATA1_5",
+      "IRF4_1",
+      "IRF4_2",
+      "IRF4_3",
+      "PAX5_1",
+      "PAX5_2",
+      "PAX5_3",
+      "PAX5_4",
+      "PAX5_5",
+      "NFKB1_1",
+      "NFKB1_2",
+      "NFKB1_3",
+      "NFKB1_4",
+      "STAT1_1",
+      "STAT1_2",
+      "STAT1_3",
+      "STAT1_4"
+    ],
+    "motif_set_used": "cisbp",
+    "n_motifs": 28,
+    "top_variable_motifs": [
+      "CEBPA_1",
+      "SPI1_2",
+      "SPI1_1",
+      "CEBPA_3",
+      "IRF4_1",
+      "CEBPA_2",
+      "GATA1_2",
+      "PAX5_1"
+    ]
+  },
+  "outputs": {
+    "figures": [
+      {
+        "bytes": 733741,
+        "path": "figures/embedding_clusters.png"
+      },
+      {
+        "bytes": 793218,
+        "path": "figures/embedding_qc.png"
+      },
+      {
+        "bytes": 799485,
+        "path": "figures/embedding_motif.png"
+      },
+      {
+        "bytes": 444518,
+        "path": "figures/motif_dotplot.png"
+      },
+      {
+        "bytes": 171042,
+        "path": "figures/motif_matrix.png"
+      },
+      {
+        "bytes": 294485,
+        "path": "figures/motif_violin.png"
+      },
+      {
+        "bytes": 359613,
+        "path": "figures/track_locus.png"
+      },
+      {
+        "bytes": 2260928,
+        "path": "figures/overview_combined.png"
+      },
+      {
+        "bytes": 1252170,
+        "path": "figures/pipeline_reduction_clusters.png"
+      },
+      {
+        "bytes": 1821790,
+        "path": "figures/peak_marker_dotplot.png"
+      },
+      {
+        "bytes": 1583678,
+        "path": "figures/trajectory_embedding.png"
+      },
+      {
+        "bytes": 246071,
+        "path": "figures/trajectory_heatmap.png"
+      },
+      {
+        "bytes": 3071333,
+        "path": "figures/motif_footprints.png"
+      }
+    ],
+    "manifest": "pipeline_manifest.json",
+    "results": [
+      {
+        "bytes": 233,
+        "path": "cluster_summary.csv"
+      },
+      {
+        "bytes": 1101,
+        "path": "cluster_qc_summary.csv"
+      },
+      {
+        "bytes": 822,
+        "path": "top_variable_motifs.csv"
+      },
+      {
+        "bytes": 2860108,
+        "path": "motif_deviation_z.csv"
+      },
+      {
+        "bytes": 4641,
+        "path": "motif_cluster_means.csv"
+      },
+      {
+        "bytes": 22463,
+        "path": "motif_cluster_enrichment.csv"
+      },
+      {
+        "bytes": 600,
+        "path": "top_motif_pairwise_statistics.csv"
+      },
+      {
+        "bytes": 572,
+        "path": "top_motif_statistics.json"
+      },
+      {
+        "bytes": 2218,
+        "path": "peak_type_summary.csv"
+      },
+      {
+        "bytes": 393,
+        "path": "lsi_variance.csv"
+      },
+      {
+        "bytes": 1374,
+        "path": "pipeline_lsi_variance.csv"
+      },
+      {
+        "bytes": 239,
+        "path": "pipeline_cluster_summary.csv"
+      },
+      {
+        "bytes": 8959,
+        "path": "peak_markers.csv"
+      },
+      {
+        "bytes": 190042,
+        "path": "trajectory_pseudotime.csv"
+      },
+      {
+        "bytes": 16321,
+        "path": "trajectory_heatmap.csv"
+      },
+      {
+        "bytes": 1773417,
+        "path": "motif_footprints.csv"
+      },
+      {
+        "bytes": 8249895,
+        "path": "report.png"
+      }
+    ]
+  },
+  "parameters": {
+    "cut_off": 0.0001,
+    "enrichment_top_n": 20,
+    "footprint_bin_size": 1,
+    "footprint_flank": 250,
+    "footprint_kmer_length": 6,
+    "footprint_max_cells": 500,
+    "footprint_min_cells": 25,
+    "footprint_normalization": "Subtract",
+    "force_motifs": false,
+    "gene": "CEBPA",
+    "locus": "chr19:33252533-33352533",
+    "motif_set": "cisbp",
+    "motifs_requested": [
+      "GATA1",
+      "CEBPA",
+      "SPI1",
+      "PAX5",
+      "IRF4",
+      "STAT1",
+      "NFKB1",
+      "EBF1"
+    ],
+    "n_background": 20,
+    "qc_metric": "n_fragments",
+    "skip_footprints": false,
+    "species": "human",
+    "threads": null,
+    "top_n_motifs": 8,
+    "violin_groups": [
+      "1",
+      "2",
+      "3",
+      "4"
+    ],
+    "width": 7
+  },
+  "pipeline": "pipeline_atac.py",
+  "reduction_clustering": {
+    "baseline_embedding_key": "X_umap",
+    "cluster_name": "PipelineClusters",
+    "depth_correlation_cutoff": 0.75,
+    "embedding_key": "X_pipeline_umap",
+    "embedding_method": "UMAP",
+    "lsi_name": "PipelineLSI",
+    "lsi_selected_features": 66337,
+    "lsi_shape": [
+      5159,
+      30
+    ],
+    "marker_rows": 75,
+    "n_clusters": 8,
+    "status": "success"
+  },
+  "runtime_seconds": 409.537,
+  "statistics": {
+    "focus_motif": "CEBPA_1",
+    "overall_pvalue": 0.0,
+    "overall_test": "Kruskal-Wallis",
+    "pairwise_comparisons": 6
+  },
+  "status": "success",
+  "title": "10x ATAC Pipeline Report",
+  "trajectory": {
+    "embedding_key": "X_pipeline_umap",
+    "group_by": "PipelineClusters",
+    "n_assigned": 4643,
+    "n_features": 8,
+    "name": "PipelineTrajectory",
+    "ordered_groups": [
+      "C3",
+      "C1",
+      "C4",
+      "C6",
+      "C2",
+      "C7",
+      "C8",
+      "C5"
+    ],
+    "status": "success"
+  },
+  "versions": {
+    "anndata": "0.13.5",
+    "numpy": "2.5.5",
+    "pandas": "3.1.2",
+    "plotly": "7.1.0",
+    "pyguanaco": "0.1.0",
+    "python": "3.12.2"
+  }
+}

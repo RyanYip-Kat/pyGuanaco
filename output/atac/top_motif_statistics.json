@@ -1,0 +1,30 @@
+{
+  "kruskal_wallis": {
+    "comparison": null,
+    "effect_size": 0.5890036394436117,
+    "facets": [],
+    "formula": null,
+    "metadata": {
+      "group_sizes": {
+        "1": 1120,
+        "2": 1089,
+        "3": 655,
+        "4": 620,
+        "5": 535,
+        "6": 481,
+        "7": 392,
+        "8": 267
+      },
+      "n_cells": 5159
+    },
+    "mode": "mode1",
+    "n_obs": 5159,
+    "params": {},
+    "pseudo_bulk": false,
+    "pvalue": 0.0,
+    "pvalue_corrected": 0.0,
+    "pvalues": {},
+    "statistic": 3040.9577467740437,
+    "test": "Kruskal-Wallis"
+  }
+}
