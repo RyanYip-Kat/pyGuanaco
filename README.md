@@ -428,6 +428,12 @@ cluster_markers = get_marker_genes(
     log2fc_threshold=0.5,
     top_n=20,
 )
+
+heatmap = marker_heatmap(
+    markers,
+    cut_off="FDR <= 0.05 & Log2FC >= 0.5",
+    n_top=10,
+)
 ```
 
 结果包含 `Log2FC`、`Mean`、`MeanBGD`、`MeanDiff`、`Pval`、`FDR` 和 `AUC`。
@@ -437,7 +443,9 @@ cluster_markers = get_marker_genes(
 
 *图 7：`marker_heatmap()` / `plot_marker_heatmap()` 的 peak marker 热图。行标签
 采用 `peak (gene)` 格式，例如 `chr2:1509107-1510197 (AC141930.2;TPO)`，同时
-保留原始 peak 特征名用于矩阵查询。*
+保留原始 peak 特征名用于矩阵查询。`n_top=10` 会在每个 group 内按 FDR、
+Log2FC 排序并取前 10 个，再按 group 顺序合并去重；8 个 group 最多显示
+80 行，列保持 group 顺序以形成清晰的块状 marker 结构。*
 
 差异分析返回的 assay 字段：
 
@@ -505,7 +513,7 @@ Holm 校正后的两两比较。*
 | group × feature 矩阵 | `plot_matrix` | `scale_by`、`cmap` | 热图 |
 | 分组分布比较 | `plot_violin` | `stats_mode`、`correction`、`facet_by` | 小提琴 + 统计括号 |
 | 通用分组图 | `plot_groups` | `feature`、`color_by`、`plot_as` | box/violin/散点 |
-| 差异结果热图 | `marker_heatmap` | `cut_off`、`feature_labels` | marker 热图 |
+| 差异结果热图 | `marker_heatmap` | `cut_off`、`n_top`、`feature_labels` | 每组 top-N 分块 marker 热图 |
 | AnnData 直接 marker 热图 | `plot_marker_heatmap` | `features`、`feature_labels` | 组均热图 |
 | motif/peak 富集 | `plot_motif_enrich_heatmap` | `cut_off`、`label_rows` | motif log10 FDR 热图 |
 | Positive TF | `plot_tf_regulators` | `x`、`label_positive` | 散点/火山图 |

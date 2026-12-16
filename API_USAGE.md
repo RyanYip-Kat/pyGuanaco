@@ -255,6 +255,7 @@ from pyguanaco import marker_heatmap, plot_marker_heatmap
 fig = marker_heatmap(
     peak_de_result,
     cut_off="FDR <= 0.05 & Log2FC >= 0.5",
+    n_top=10,
     scale_rows=True,
     pal="solarExtra",
 )
@@ -269,7 +270,9 @@ fig = plot_marker_heatmap(
 ```
 
 `feature_labels` 只影响显示，不改变底层矩阵查询。`plots_de_scatac.py` 会自动为
-peak 热图构造 `peak (gene)` 标签。
+peak 热图构造 `peak (gene)` 标签。设置 `n_top=10` 时，每个 group 内按 FDR
+升序、Log2FC 降序选择前 10 个 marker，按 group 顺序拼接并去重；8 个 group
+最多显示 80 个 feature。热图列保持 group 原顺序，不再对行做全局重排。
 
 ![带基因名的 peak 差异 marker 热图](docs/assets/atac-peak-heatmap.png)
 

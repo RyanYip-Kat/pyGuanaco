@@ -455,10 +455,21 @@ def _run_with_data(
         else []
     )
     if not peak_feature_order:
-        peak_feature_order = _top_variable_peak_names(adata, top_n_markers)
-    peak_features = peak_feature_order[: max(top_n_markers * 3, 10)]
+        peak_feature_order = _top_variable_peak_names(
+            adata,
+            top_n_markers * max(len(group_order), 1),
+        )
+    peak_features = peak_feature_order[
+        : top_n_markers * max(len(group_order), 1)
+    ]
     if not peak_features:
-        peak_features = adata.var_names[: min(10, adata.n_vars)].astype(str).tolist()
+        peak_features = (
+            adata.var_names[
+                : min(top_n_markers * max(len(group_order), 1), adata.n_vars)
+            ]
+            .astype(str)
+            .tolist()
+        )
     peak_feature_labels = _peak_heatmap_labels(adata, peak_features)
     regulatory = _run_regulatory_analysis(adata, groupby=groupby)
 
@@ -551,6 +562,8 @@ def _run_with_data(
         pal="solarExtra",
         title="Peak differential markers",
         n_label=top_n_markers,
+        n_top=top_n_markers,
+        cut_off="FDR <= 0.1 & Log2FC >= 0.5",
         feature_labels=peak_feature_labels,
     )
     figures["peak_marker_matrix_heatmap.png"] = plot_marker_heatmap(
@@ -559,8 +572,8 @@ def _run_with_data(
         groupby=groupby,
         feature_labels=peak_feature_labels,
         scale_rows=True,
-        cluster_rows=True,
-        cluster_columns=True,
+        cluster_rows=False,
+        cluster_columns=False,
         cmap="solarExtra",
         title="Peak marker accessibility",
     )
@@ -571,6 +584,8 @@ def _run_with_data(
         pal="solarExtra",
         title="Motif differential markers",
         n_label=min(top_n_markers, len(motif_names_all)),
+        n_top=min(top_n_markers, len(motif_names_all)),
+        cut_off="FDR <= 0.2 & Log2FC >= 0.25",
     )
     figures["motif_de_heatmap.png"] = plot_enrich_heatmap(
         motif_de_significance,
@@ -1065,12 +1080,16 @@ def _safe_marker_heatmap(
     pal: str,
     title: str,
     n_label: int,
+    n_top: int | None = None,
+    cut_off: str | None = None,
     feature_labels: Mapping[str, str] | None = None,
 ) -> Any:
-    for cutoff in (
+    candidates = ([cut_off] if cut_off is not None else []) + [
         "FDR <= 0.2 & Log2FC >= 0",
-        "FDR <= 1.0 & Log2FC >= -1e6",
-    ):
+        "FDR <= 1.0",
+    ]
+    candidates = list(dict.fromkeys(candidates))
+    for cutoff in candidates:
         try:
             return marker_heatmap(
                 result,
@@ -1079,6 +1098,7 @@ def _safe_marker_heatmap(
                 scale_rows=scale_rows,
                 pal=pal,
                 n_label=n_label,
+                n_top=n_top,
                 title=title,
                 feature_labels=feature_labels,
             )

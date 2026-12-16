@@ -274,15 +274,15 @@
         "path": "figures/sequence_logo.png"
       },
       {
-        "bytes": 253130,
+        "bytes": 1311180,
         "path": "figures/peak_marker_heatmap.png"
       },
       {
-        "bytes": 689478,
+        "bytes": 1433105,
         "path": "figures/peak_marker_matrix_heatmap.png"
       },
       {
-        "bytes": 176167,
+        "bytes": 237555,
         "path": "figures/motif_marker_heatmap.png"
       },
       {
@@ -377,6 +377,6 @@
     "reason": null,
     "status": "success"
   },
-  "runtime_seconds": 139.971,
+  "runtime_seconds": 142.128,
   "status": "success"
 }

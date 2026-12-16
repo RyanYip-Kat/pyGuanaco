@@ -31,6 +31,7 @@ def marker_heatmap(
     binary_cluster_rows: bool = True,
     cluster_cols: bool = True,
     n_label: int = 15,
+    n_top: int | None = None,
     label_rows: bool = False,
     return_matrix: bool = False,
     transpose: bool = False,
@@ -39,12 +40,20 @@ def marker_heatmap(
     feature_labels: Mapping[str, str] | None = None,
     **kwargs: Any,
 ) -> Any:
-    """Render a marker-feature heatmap from a differential-analysis result."""
+    """Render a marker-feature heatmap from a differential-analysis result.
+
+    When ``n_top`` is provided, features are ranked independently within each
+    group by FDR and Log2FC, then concatenated in group order while preserving
+    the first occurrence of duplicate features. This yields at most
+    ``n_groups * n_top`` rows with visible group-wise marker blocks.
+    """
     assays = se_marker["assays"]
     groups = [str(group) for group in se_marker["groups"]]
     features = se_marker["features"]
     use_matrix = str(se_marker.get("params", {}).get("useMatrix", ""))
     n_features, n_groups = len(features), len(groups)
+    if n_top is not None and int(n_top) < 1:
+        raise ValueError("n_top must be positive or None")
 
     pass_matrix = _evaluate_cutoff(assays, cut_off, n_features, n_groups)
     pass_matrix[np.isnan(pass_matrix)] = False
@@ -79,7 +88,16 @@ def marker_heatmap(
 
     row_pass = (pass_matrix > 0).sum(axis=1) > 0
     row_variance = np.nanvar(matrix, axis=1)
-    selected = np.flatnonzero(row_pass & (row_variance != 0))
+    valid_rows = row_pass & (row_variance != 0)
+    if n_top is None:
+        selected = np.flatnonzero(valid_rows)
+    else:
+        selected = _select_top_markers_by_group(
+            assays,
+            pass_matrix,
+            valid_rows,
+            n_top=int(n_top),
+        )
     if selected.size == 0:
         raise ValueError("No markers found for the given cutOff")
     matrix = matrix[selected, :]
@@ -101,7 +119,9 @@ def marker_heatmap(
 
     row_order = np.arange(matrix.shape[0], dtype=int)
     col_order: np.ndarray | None = None
-    if matrix.shape[0] > 1 and binary_cluster_rows:
+    if n_top is not None:
+        row_order = np.arange(matrix.shape[0], dtype=int)
+    elif matrix.shape[0] > 1 and binary_cluster_rows:
         row_order, col_order = _binary_sort(
             matrix, pass_matrix.astype(float), cluster_cols
         )
@@ -117,12 +137,17 @@ def marker_heatmap(
         groups = [groups[index] for index in col_order]
         pass_matrix = pass_matrix[:, col_order]
 
-    label_indices: list[int] = []
-    for group_index in range(len(groups)):
-        scores = pass_matrix[:, group_index]
-        order = np.argsort(scores)[::-1][: max(1, int(n_label))]
-        label_indices.extend(int(index) for index in order if scores[index] > 0)
-    label_positions = sorted(set(label_indices))
+    if n_top is not None:
+        label_positions = list(range(len(row_names)))
+    else:
+        label_indices: list[int] = []
+        for group_index in range(len(groups)):
+            scores = pass_matrix[:, group_index]
+            order = np.argsort(scores)[::-1][: max(1, int(n_label))]
+            label_indices.extend(
+                int(index) for index in order if scores[index] > 0
+            )
+        label_positions = sorted(set(label_indices))
 
     cmap = pal or (
         "blueYellow"
@@ -409,9 +434,50 @@ def _binary_sort(
         )
         transposed = transposed[col_order, :]
         pass_transposed = pass_transposed[col_order, :]
-    keys = [-pass_transposed[:, column] for column in range(pass_transposed.shape[1])]
+    keys = [
+        -pass_transposed[row, :]
+        for row in range(pass_transposed.shape[0])
+    ]
     row_order = np.lexsort(tuple(keys[::-1]))
     return row_order, col_order
+
+
+def _select_top_markers_by_group(
+    assays: Mapping[str, np.ndarray],
+    pass_matrix: np.ndarray,
+    valid_rows: np.ndarray,
+    n_top: int,
+) -> np.ndarray:
+    """Select per-group top markers and return their stable group-block order."""
+    n_groups = pass_matrix.shape[1]
+    fdr = np.asarray(
+        assays.get("FDR", assays.get("Pval", np.zeros(pass_matrix.shape))),
+        dtype=float,
+    )
+    log2fc = np.asarray(
+        assays.get("Log2FC", np.zeros(pass_matrix.shape)),
+        dtype=float,
+    )
+    selected: list[int] = []
+    seen: set[int] = set()
+    for group_index in range(n_groups):
+        eligible = np.flatnonzero(
+            valid_rows & (pass_matrix[:, group_index] > 0)
+        )
+        if eligible.size == 0:
+            continue
+        fdr_values = fdr[eligible, group_index]
+        fdr_key = np.where(np.isfinite(fdr_values), fdr_values, np.inf)
+        lfc_values = log2fc[eligible, group_index]
+        lfc_key = np.where(np.isfinite(lfc_values), -lfc_values, np.inf)
+        order = np.lexsort((eligible, lfc_key, fdr_key))
+        for feature_index in eligible[order[:n_top]]:
+            index = int(feature_index)
+            if index in seen:
+                continue
+            seen.add(index)
+            selected.append(index)
+    return np.asarray(selected, dtype=int)
 
 
 def plot_motif_enrich_heatmap(
