@@ -174,3 +174,76 @@ def test_script_runs_positive_tf_analysis_and_returns_plots(regulatory_adata):
         "CEBPA<br>Motif: CEBPA_1<br>Gene: CEBPA"
     }
     assert "PositiveTFRegulators" in regulatory_adata.uns
+
+
+def test_marker_feature_names_preserve_group_order_and_deduplicate():
+    markers = pd.DataFrame(
+        {
+            "group": ["g1", "g1", "g2", "g2", "g3"],
+            "name": ["peak_a", "peak_b", "peak_b", "peak_c", "peak_d"],
+        }
+    )
+
+    assert plots_de_scatac._marker_feature_names(
+        markers,
+        fallback=["fallback"],
+        limit=10,
+    ) == ["peak_a", "peak_b", "peak_c", "peak_d"]
+    assert plots_de_scatac._marker_feature_names(
+        markers,
+        fallback=["fallback"],
+        limit=3,
+    ) == ["peak_a", "peak_b", "peak_c"]
+    assert plots_de_scatac._marker_feature_names(
+        markers.iloc[0:0],
+        fallback=["fallback_a", "fallback_b"],
+        limit=5,
+    ) == ["fallback_a", "fallback_b"]
+
+
+def test_run_gene_score_de_analysis_builds_matrix_and_marker_summary(
+    regulatory_adata,
+):
+    report = plots_de_scatac._run_gene_score_de_analysis(
+        regulatory_adata,
+        groupby="Clusters",
+        top_n_markers=2,
+        max_cells=20,
+        seed=1,
+    )
+
+    assert report["status"] == "success"
+    assert "GeneScoreMatrix" in regulatory_adata.obsm
+    assert len(report["result"]["features"]) == 3
+    assert set(report["markers"]["group"]) <= set(
+        regulatory_adata.obs["Clusters"].astype(str)
+    )
+    assert set(report["summary"]["group"]) == set(
+        regulatory_adata.obs["Clusters"].astype(str)
+    )
+    assert report["features"]
+    assert len(report["features"]) <= 6 * 2
+
+
+def test_feature_matrix_heatmap_view_aligns_names_and_groups(
+    regulatory_adata,
+):
+    feature_names = ["p_cebpa", "p_gata1", "p_irf4"]
+    view = plots_de_scatac._matrix_heatmap_adata(
+        regulatory_adata,
+        regulatory_adata.X,
+        feature_names,
+        groupby="Clusters",
+    )
+
+    assert view.shape == regulatory_adata.shape
+    assert view.var_names.tolist() == feature_names
+    assert view.obs_names.equals(regulatory_adata.obs_names)
+    figure = plots_de_scatac.plot_marker_heatmap(
+        view,
+        features=["p_cebpa", "p_gata1"],
+        groupby="Clusters",
+        cluster_rows=False,
+        cluster_columns=False,
+    )
+    assert np.asarray(figure.data[0].z).shape == (2, 6)

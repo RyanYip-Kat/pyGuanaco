@@ -11,6 +11,10 @@
 | `atac-overview.png` | `output/atac/figures/overview_combined.png` | `pipeline_atac.py` |
 | `atac-motif-dotplot.png` | `output/atac/de_plots/figures/motif_dotplot.png` | `plots_de_scatac.py` |
 | `atac-peak-heatmap.png` | `output/atac/de_plots/figures/peak_marker_heatmap.png` | `plots_de_scatac.py` |
+| `genescore-marker-heatmap.png` | `output/atac/de_plots/figures/genescore_marker_heatmap.png` | `plots_de_scatac.py` |
+| `genescore-marker-matrix-heatmap.png` | `output/atac/de_plots/figures/genescore_marker_matrix_heatmap.png` | `plots_de_scatac.py` |
+| `motif-marker-heatmap.png` | `output/atac/de_plots/figures/motif_marker_heatmap.png` | `plots_de_scatac.py` |
+| `motif-marker-matrix-heatmap.png` | `output/atac/de_plots/figures/motif_marker_matrix_heatmap.png` | `plots_de_scatac.py` |
 | `positive-tf-regulators.png` | `output/atac/de_plots/figures/positive_tf_regulators.png` | `plots_de_scatac.py` |
 | `positive-tf-regulators-volcano.png` | `output/atac/de_plots/figures/positive_tf_regulators_volcano.png` | `plots_de_scatac.py` |
 | `atac-motif-footprints.png` | `output/atac/figures/motif_footprints.png` | `pipeline_atac.py` |

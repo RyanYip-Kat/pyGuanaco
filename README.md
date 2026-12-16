@@ -804,24 +804,61 @@ cluster 的 scATAC H5AD 上系统检查差异分析与绘图 API：
 
 脚本会：
 
-1. 计算 peak 和 motif 分组差异；
+1. 计算 PeakMatrix、GeneScoreMatrix 和 MotifMatrix 分组差异；
 2. 为 peak 差异表增加 `gene` 列，并以 `peak (gene)` 作为热图行标签；
-3. 构建或复用 `GeneScoreMatrix`；
+3. 构建或复用 `GeneScoreMatrix`，并为三个矩阵分别生成 DE marker 热图和矩阵均值热图；
 4. 使用 `Clusters` 计算 `max_delta`，使用 `X_lsi` 的非重叠 KNN metacell 计算
    TF–motif 相关性；
 5. 以 Bonferroni `padj`、`cor` 和 `max_delta` 分位数筛选 Positive TF；
 6. 输出图表、汇总表、manifest 和更新后的 H5AD（可指定 `--h5ad-output`）。
 
+当前真实 ATAC 数据的差异分析结果：
+
+| 矩阵 | 检验 feature 数 | marker 行数（最多 8×10） | 唯一 marker 数 |
+|---|---:|---:|---:|
+| PeakMatrix | 67,315 | 71 | 68 |
+| GeneScoreMatrix | 60,649 | 70 | 62 |
+| MotifMatrix | 28 | 32 | 19 |
+
+marker 行数不是固定 80，是因为部分 cluster 的显著上调 marker 少于 10 个，且同一个
+marker 可能同时属于多个 cluster；表格按 cluster 顺序保留并去重。
+
 | 输出 | 说明 |
 |---|---|
 | [`peak_de_markers.csv`](output/atac/de_plots/peak_de_markers.csv) | peak DE 结果，含 `gene` 注释 |
+| [`genescore_de_markers.csv`](output/atac/de_plots/genescore_de_markers.csv) | GeneScoreMatrix DE marker |
+| [`genescore_de_summary.csv`](output/atac/de_plots/genescore_de_summary.csv) | 每个 cluster 的 GeneScore 显著数量 |
 | [`motif_de_markers.csv`](output/atac/de_plots/motif_de_markers.csv) | motif variant DE markers |
+| [`motif_de_summary.csv`](output/atac/de_plots/motif_de_summary.csv) | 每个 cluster 的 motif 显著数量 |
 | [`motif_de_significance.csv`](output/atac/de_plots/motif_de_significance.csv) | motif × cluster `-log10(FDR)` |
 | [`positive_tf_regulators.csv`](output/atac/de_plots/positive_tf_regulators.csv) | 每个 TF 的最佳 motif variant 与 YES/NO 判定 |
 | [`figures/peak_marker_heatmap.png`](output/atac/de_plots/figures/peak_marker_heatmap.png) | peak marker 热图，行标签附 gene |
+| [`figures/peak_marker_matrix_heatmap.png`](output/atac/de_plots/figures/peak_marker_matrix_heatmap.png) | peak 矩阵均值热图 |
+| [`figures/genescore_marker_heatmap.png`](output/atac/de_plots/figures/genescore_marker_heatmap.png) | GeneScore DE marker 热图 |
+| [`figures/genescore_marker_matrix_heatmap.png`](output/atac/de_plots/figures/genescore_marker_matrix_heatmap.png) | GeneScore 矩阵均值热图 |
+| [`figures/motif_marker_heatmap.png`](output/atac/de_plots/figures/motif_marker_heatmap.png) | motif DE marker 热图 |
+| [`figures/motif_marker_matrix_heatmap.png`](output/atac/de_plots/figures/motif_marker_matrix_heatmap.png) | Motif 矩阵均值热图 |
 | [`figures/positive_tf_regulators.png`](output/atac/de_plots/figures/positive_tf_regulators.png) | 相关性 × maxDelta 散点图 |
 | [`figures/positive_tf_regulators_volcano.png`](output/atac/de_plots/figures/positive_tf_regulators_volcano.png) | `-log10(FDR)` × maxDelta 火山图 |
 | [`plots_de_scatac_manifest.json`](output/atac/de_plots/plots_de_scatac_manifest.json) | 参数、数据规模、输出文件和运行状态 |
+
+![GeneScoreMatrix 差异 marker 热图](docs/assets/genescore-marker-heatmap.png)
+
+*图 13：GeneScoreMatrix DE marker 热图。8 个 cluster 按组顺序排列，每组最多
+10 个 marker；当前结果显示 62 个唯一基因。*
+
+![GeneScoreMatrix 直接矩阵均值热图](docs/assets/genescore-marker-matrix-heatmap.png)
+
+*图 14：直接从 `obsm["GeneScoreMatrix"]` 计算的 cluster 均值 z-score 热图。*
+
+![MotifMatrix 差异 marker 热图](docs/assets/motif-marker-heatmap.png)
+
+*图 15：MotifMatrix DE marker 热图。当前 28 个 motif 中，各 cluster 共享或独占
+的显著 marker 去重后为 19 行。*
+
+![MotifMatrix 直接矩阵均值热图](docs/assets/motif-marker-matrix-heatmap.png)
+
+*图 16：直接从 `obsm["MotifMatrix_z"]` 计算的 cluster 均值热图。*
 
 当前测试数据的 Positive TF-Regulator 结果中，CEBPA 与 SPI1 为 `YES`；完整数值
 见前文示例表及 [`positive_tf_regulators.csv`](output/atac/de_plots/positive_tf_regulators.csv)。

@@ -425,7 +425,11 @@ def _feature_table(
         None,
     )
     table["seqnames"] = (
-        aligned[chrom_column].fillna("feature").astype(str).to_numpy()
+        aligned[chrom_column]
+        .astype("string")
+        .fillna("feature")
+        .astype(str)
+        .to_numpy()
         if chrom_column
         else "feature"
     )
@@ -444,7 +448,11 @@ def _feature_table(
         else 0
     )
     table["strand"] = (
-        aligned["strand"].fillna("*").astype(str).to_numpy()
+        aligned["strand"]
+        .astype("string")
+        .fillna("*")
+        .astype(str)
+        .to_numpy()
         if "strand" in aligned
         else "*"
     )

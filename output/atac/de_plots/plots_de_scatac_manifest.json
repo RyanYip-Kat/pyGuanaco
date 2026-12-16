@@ -16,6 +16,86 @@
     "n_vars": 67315
   },
   "differential_analysis": {
+    "genescore": {
+      "groups": 8,
+      "marker_rows": 70,
+      "n_features": 60649,
+      "params": {
+        "bias": [
+          "TSSEnrichment",
+          "log10(nFrags)"
+        ],
+        "binarize": false,
+        "groupBy": "Clusters",
+        "k": 100,
+        "log2fcMode": "difference",
+        "maxCells": 200,
+        "normBy": "none",
+        "scaleTo": 10000.0,
+        "testMethod": "wilcoxon",
+        "useMatrix": "GeneScoreMatrix"
+      },
+      "reason": null,
+      "status": "success",
+      "summary": [
+        {
+          "group": "1",
+          "n_down": 201,
+          "n_features": 60649,
+          "n_significant": 14398,
+          "n_up": 428
+        },
+        {
+          "group": "2",
+          "n_down": 77,
+          "n_features": 60649,
+          "n_significant": 4949,
+          "n_up": 83
+        },
+        {
+          "group": "3",
+          "n_down": 1,
+          "n_features": 60649,
+          "n_significant": 299,
+          "n_up": 1
+        },
+        {
+          "group": "4",
+          "n_down": 25,
+          "n_features": 60649,
+          "n_significant": 6254,
+          "n_up": 167
+        },
+        {
+          "group": "5",
+          "n_down": 8,
+          "n_features": 60649,
+          "n_significant": 649,
+          "n_up": 9
+        },
+        {
+          "group": "6",
+          "n_down": 133,
+          "n_features": 60649,
+          "n_significant": 9529,
+          "n_up": 177
+        },
+        {
+          "group": "7",
+          "n_down": 3,
+          "n_features": 60649,
+          "n_significant": 1538,
+          "n_up": 69
+        },
+        {
+          "group": "8",
+          "n_down": 57,
+          "n_features": 60649,
+          "n_significant": 1613,
+          "n_up": 24
+        }
+      ]
+    },
     "motifs": {
       "groups": 8,
       "marker_rows": 32,
@@ -171,7 +251,7 @@
     }
   },
   "h5ad": {
-    "bytes": 910100231,
+    "bytes": 921286198,
     "path": "output/atac/de_plots/plots_de_scatac.h5ad"
   },
   "input": {
@@ -282,8 +362,20 @@
         "path": "figures/peak_marker_matrix_heatmap.png"
       },
       {
+        "bytes": 702945,
+        "path": "figures/genescore_marker_heatmap.png"
+      },
+      {
+        "bytes": 806183,
+        "path": "figures/genescore_marker_matrix_heatmap.png"
+      },
+      {
         "bytes": 237555,
         "path": "figures/motif_marker_heatmap.png"
+      },
+      {
+        "bytes": 278168,
+        "path": "figures/motif_marker_matrix_heatmap.png"
       },
       {
         "bytes": 353656,
@@ -319,6 +411,10 @@
         "path": "peak_de_summary.csv"
       },
       {
+        "bytes": 140,
+        "path": "motif_de_summary.csv"
+      },
+      {
         "bytes": 4016,
         "path": "motif_de_markers.csv"
       },
@@ -337,6 +433,14 @@
       {
         "bytes": 16277,
         "path": "motif_enrichment.csv"
+      },
+      {
+        "bytes": 8894,
+        "path": "genescore_de_markers.csv"
+      },
+      {
+        "bytes": 194,
+        "path": "genescore_de_summary.csv"
       },
       {
         "bytes": 884,
@@ -377,6 +481,6 @@
     "reason": null,
     "status": "success"
   },
-  "runtime_seconds": 142.128,
+  "runtime_seconds": 176.308,
   "status": "success"
 }

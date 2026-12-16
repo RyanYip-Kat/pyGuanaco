@@ -387,6 +387,63 @@ markers = annotate_peak_table(
 )
 ```
 
+### 6.3 GeneScoreMatrix 与 MotifMatrix 差异分析
+
+三个矩阵使用同一套 `get_marker_features()` / `get_marker_genes()` 返回结构，
+但建议使用各自适合的阈值：
+
+```python
+genescore_de = get_marker_features(
+    atac_adata,
+    group_by="Clusters",
+    use_matrix="GeneScoreMatrix",
+    bias=[],
+    norm_by="none",
+    test_method="wilcoxon",
+)
+genescore_markers = get_marker_genes(
+    genescore_de,
+    "1",
+    fdr_threshold=0.1,
+    log2fc_threshold=0.5,
+    top_n=10,
+)
+
+motif_de = get_marker_features(
+    atac_adata,
+    group_by="Clusters",
+    use_matrix="MotifMatrix",
+    bias=[],
+    norm_by="none",
+    test_method="wilcoxon",
+)
+motif_markers = get_marker_genes(
+    motif_de,
+    "1",
+    fdr_threshold=0.2,
+    log2fc_threshold=0.25,
+    top_n=10,
+)
+```
+
+`marker_heatmap()` 使用 `n_top` 以与 peak 相同的逻辑生成组别分块 heatmap：
+
+```python
+fig = marker_heatmap(
+    genescore_de,
+    cut_off="FDR <= 0.1 & Log2FC >= 0.5",
+    n_top=10,
+)
+```
+
+`plots_de_scatac.py` 当前输出：
+
+| 矩阵 | DE 表格 | DE marker 热图 | 直接矩阵热图 |
+|---|---|---|---|
+| PeakMatrix | `peak_de_markers.csv` | `peak_marker_heatmap.png` | `peak_marker_matrix_heatmap.png` |
+| GeneScoreMatrix | `genescore_de_markers.csv` | `genescore_marker_heatmap.png` | `genescore_marker_matrix_heatmap.png` |
+| MotifMatrix | `motif_de_markers.csv` | `motif_marker_heatmap.png` | `motif_marker_matrix_heatmap.png` |
+
 ## 7. Matrices API
 
 ### 7.1 GeneScoreMatrix

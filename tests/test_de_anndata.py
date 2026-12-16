@@ -70,6 +70,29 @@ def test_de_finds_rna_group_markers_from_x(rna_de_adata):
     assert set(markers["name"]) == {"g0", "g1"}
 
 
+def test_de_gene_score_matrix_tolerates_categorical_peak_metadata(
+    rna_de_adata,
+):
+    adata = rna_de_adata.copy()
+    adata.var["chrom"] = pd.Categorical(["chr1"] * adata.n_vars)
+    adata.obsm["GeneScoreMatrix"] = adata.X.copy()
+    gene_names = np.asarray([f"Gene{index}" for index in range(adata.n_vars)])
+    adata.uns["GeneScoreMatrix_names"] = gene_names
+
+    result = get_marker_features(
+        adata,
+        group_by="group",
+        use_matrix="GeneScoreMatrix",
+        bias=[],
+        norm_by="none",
+        test_method="wilcoxon",
+        verbose=False,
+    )
+
+    assert list(result["features"]["name"]) == gene_names.tolist()
+    assert result["assays"]["FDR"].shape == (adata.n_vars, 2)
+
+
 def test_de_supports_explicit_contrast_and_layer(rna_de_adata):
     contrast = get_marker_features(
         rna_de_adata,

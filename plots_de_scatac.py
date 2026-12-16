@@ -17,6 +17,7 @@ import pandas as pd
 from pyguanaco import (
     SingleCellView,
     add_gene_score_matrix,
+    get_gene_names,
     identify_positive_tf_regulators,
     marker_heatmap,
     plot_browser_track,
@@ -252,6 +253,119 @@ def _peak_heatmap_labels(
     return labels
 
 
+def _marker_feature_names(
+    markers: pd.DataFrame,
+    *,
+    fallback: Sequence[str] = (),
+    limit: int,
+) -> list[str]:
+    """Return ordered, deduplicated marker names or a fallback subset."""
+    if limit < 1:
+        return []
+    if not markers.empty and "name" in markers.columns:
+        names = markers["name"].astype(str).drop_duplicates().tolist()
+    else:
+        names = []
+    if not names:
+        names = [str(name) for name in fallback]
+    return names[: int(limit)]
+
+
+def _ensure_gene_score_matrix(adata: ad.AnnData) -> bool:
+    if "GeneScoreMatrix" in adata.obsm:
+        return False
+    add_gene_score_matrix(
+        adata,
+        use_matrix="PeakMatrix",
+        max_dist=100_000,
+        distance_decay=25_000.0,
+        force=False,
+    )
+    return True
+
+
+def _matrix_heatmap_adata(
+    adata: ad.AnnData,
+    matrix: Any,
+    feature_names: Sequence[str],
+    *,
+    groupby: str,
+) -> ad.AnnData:
+    """Wrap an ``obsm`` matrix as an AnnData view for feature heatmaps."""
+    if groupby not in adata.obs:
+        raise KeyError(f"groupby column {groupby!r} not found")
+    names = [str(name) for name in feature_names]
+    shape = getattr(matrix, "shape", None)
+    if shape != (adata.n_obs, len(names)):
+        raise ValueError(
+            f"Matrix shape {shape} does not match "
+            f"({adata.n_obs}, {len(names)})"
+        )
+    return ad.AnnData(
+        X=matrix,
+        obs=adata.obs.copy(),
+        var=pd.DataFrame(index=pd.Index(names, name="feature")),
+    )
+
+
+def _run_gene_score_de_analysis(
+    adata: ad.AnnData,
+    *,
+    groupby: str,
+    top_n_markers: int,
+    max_cells: int,
+    seed: int,
+) -> dict[str, Any]:
+    """Run GeneScoreMatrix DE and return markers, summary, and heatmap order."""
+    try:
+        matrix_created = _ensure_gene_score_matrix(adata)
+        result = get_marker_features(
+            adata,
+            group_by=groupby,
+            use_matrix="GeneScoreMatrix",
+            bias=None,
+            norm_by=None,
+            test_method="wilcoxon",
+            max_cells=max_cells,
+            scale_to=10_000.0,
+            seed=seed,
+            verbose=False,
+        )
+    except (FootprintingError, KeyError, ValueError) as error:
+        return {
+            "status": "skipped",
+            "reason": str(error),
+            "matrix_created": False,
+            "result": None,
+            "markers": pd.DataFrame(),
+            "summary": pd.DataFrame(),
+            "features": [],
+        }
+
+    markers = _collect_marker_table(
+        result,
+        top_n=top_n_markers,
+        fdr_threshold=0.1,
+        log2fc_threshold=0.5,
+    )
+    summary = _de_group_summary(result)
+    feature_limit = top_n_markers * max(adata.obs[groupby].nunique(), 1)
+    features = _marker_feature_names(
+        markers,
+        fallback=get_gene_names(adata, "GeneScoreMatrix"),
+        limit=feature_limit,
+    )
+    return {
+        "status": "success",
+        "reason": None,
+        "matrix_created": matrix_created,
+        "result": result,
+        "markers": markers,
+        "summary": summary,
+        "features": features,
+    }
+
+
 def _run_regulatory_analysis(
     adata: ad.AnnData,
     *,
@@ -270,14 +384,7 @@ def _run_regulatory_analysis(
             "figures": {},
         }
     try:
-        if "GeneScoreMatrix" not in adata.obsm:
-            add_gene_score_matrix(
-                adata,
-                use_matrix="PeakMatrix",
-                max_dist=100_000,
-                distance_decay=25_000.0,
-                force=False,
-            )
+        _ensure_gene_score_matrix(adata)
         result = identify_positive_tf_regulators(
             adata,
             group_by=groupby,
@@ -386,6 +493,13 @@ def _run_with_data(
     if not motif_names_all:
         raise ValueError("Motif annotation produced no motifs")
     zscores = get_motif_deviations(adata, assay="z", matrix_name="MotifMatrix")
+    gene_score_analysis = _run_gene_score_de_analysis(
+        adata,
+        groupby=groupby,
+        top_n_markers=top_n_markers,
+        max_cells=max_cells,
+        seed=seed,
+    )
 
     peak_de = get_marker_features(
         adata,
@@ -436,6 +550,7 @@ def _run_with_data(
         zscores.groupby(adata.obs[groupby], observed=True).mean().T
     )
     motif_cluster_means.index.name = "motif"
+    motif_summary = _de_group_summary(motif_de)
 
     variable_motifs = get_var_deviations(
         adata,
@@ -471,6 +586,13 @@ def _run_with_data(
             .tolist()
         )
     peak_feature_labels = _peak_heatmap_labels(adata, peak_features)
+    feature_limit = top_n_markers * max(len(group_order), 1)
+    motif_features = _marker_feature_names(
+        motif_markers,
+        fallback=motif_names_all,
+        limit=min(feature_limit, len(motif_names_all)),
+    )
+    gene_score_features = gene_score_analysis["features"]
     regulatory = _run_regulatory_analysis(adata, groupby=groupby)
 
     figures: dict[str, Any] = {}
@@ -577,15 +699,63 @@ def _run_with_data(
         cmap="solarExtra",
         title="Peak marker accessibility",
     )
+    if gene_score_analysis["status"] == "success":
+        gene_score_heatmap_result = _subset_marker_result(
+            gene_score_analysis["result"],
+            gene_score_features,
+        )
+        figures["genescore_marker_heatmap.png"] = _safe_marker_heatmap(
+            gene_score_heatmap_result,
+            log2_norm=True,
+            scale_rows=True,
+            pal="solarExtra",
+            title="GeneScore differential markers",
+            n_label=top_n_markers,
+            n_top=top_n_markers,
+            cut_off="FDR <= 0.1 & Log2FC >= 0.5",
+        )
+        gene_score_view_adata = _matrix_heatmap_adata(
+            adata,
+            adata.obsm["GeneScoreMatrix"],
+            get_gene_names(adata, "GeneScoreMatrix"),
+            groupby=groupby,
+        )
+        figures["genescore_marker_matrix_heatmap.png"] = plot_marker_heatmap(
+            gene_score_view_adata,
+            features=gene_score_features,
+            groupby=groupby,
+            scale_rows=True,
+            cluster_rows=False,
+            cluster_columns=False,
+            cmap="solarExtra",
+            title="GeneScore marker activity",
+        )
+    motif_heatmap_result = _subset_marker_result(motif_de, motif_features)
     figures["motif_marker_heatmap.png"] = _safe_marker_heatmap(
-        motif_de,
+        motif_heatmap_result,
         log2_norm=False,
         scale_rows=True,
         pal="solarExtra",
         title="Motif differential markers",
-        n_label=min(top_n_markers, len(motif_names_all)),
-        n_top=min(top_n_markers, len(motif_names_all)),
+        n_label=top_n_markers,
+        n_top=top_n_markers,
         cut_off="FDR <= 0.2 & Log2FC >= 0.25",
+    )
+    motif_marker_view_adata = _matrix_heatmap_adata(
+        adata,
+        zscores.to_numpy(dtype=np.float32),
+        zscores.columns.astype(str).tolist(),
+        groupby=groupby,
+    )
+    figures["motif_marker_matrix_heatmap.png"] = plot_marker_heatmap(
+        motif_marker_view_adata,
+        features=motif_features,
+        groupby=groupby,
+        scale_rows=True,
+        cluster_rows=False,
+        cluster_columns=False,
+        cmap="solarExtra",
+        title="Motif marker activity",
     )
     figures["motif_de_heatmap.png"] = plot_enrich_heatmap(
         motif_de_significance,
@@ -634,6 +804,13 @@ def _run_with_data(
     )
 
     skipped: list[dict[str, str]] = []
+    if gene_score_analysis["status"] != "success":
+        skipped.append(
+            {
+                "output": "genescore_marker_heatmap",
+                "reason": str(gene_score_analysis["reason"]),
+            }
+        )
     if regulatory["status"] != "success":
         skipped.append(
             {
@@ -685,6 +862,7 @@ def _run_with_data(
     tables: dict[str, pd.DataFrame] = {
         "peak_de_markers.csv": peak_markers,
         "peak_de_summary.csv": peak_summary,
+        "motif_de_summary.csv": motif_summary,
         "motif_de_markers.csv": motif_markers,
         "motif_de_significance.csv": motif_de_significance.reset_index().rename(
             columns={"index": "motif"}
@@ -693,6 +871,9 @@ def _run_with_data(
         "top_variable_motifs.csv": variable_motifs,
         "motif_enrichment.csv": enrichment_table,
     }
+    if gene_score_analysis["status"] == "success":
+        tables["genescore_de_markers.csv"] = gene_score_analysis["markers"]
+        tables["genescore_de_summary.csv"] = gene_score_analysis["summary"]
     if regulatory["result"] is not None:
         tables["positive_tf_regulators.csv"] = regulatory["result"]
     table_paths: dict[str, Path] = {}
@@ -708,6 +889,12 @@ def _run_with_data(
         figure_paths[filename] = path
 
     _store_de_result(adata, peak_de, "PeakDE")
+    if gene_score_analysis["status"] == "success":
+        _store_de_result(
+            adata,
+            gene_score_analysis["result"],
+            "GeneScoreDE",
+        )
     _store_de_result(adata, motif_de, "MotifDE")
     adata.uns["de_plots_scatac"] = {
         "groupby": str(groupby),
@@ -716,6 +903,7 @@ def _run_with_data(
         "focus_motif": str(focus_motif),
         "top_motifs": np.asarray(top_motifs, dtype=str),
         "peak_de_prefix": "PeakDE",
+        "genescore_de_prefix": "GeneScoreDE",
         "motif_de_prefix": "MotifDE",
     }
     final_h5ad.parent.mkdir(parents=True, exist_ok=True)
@@ -760,7 +948,32 @@ def _run_with_data(
                 "groups": len(motif_de["groups"]),
                 "marker_rows": int(len(motif_markers)),
                 "params": _json_safe(motif_de["params"]),
-                "summary": _de_group_summary(motif_de).to_dict(orient="records"),
+                "summary": motif_summary.to_dict(orient="records"),
+            },
+            "genescore": {
+                "status": gene_score_analysis["status"],
+                "reason": gene_score_analysis["reason"],
+                "n_features": (
+                    int(len(gene_score_analysis["result"]["features"]))
+                    if gene_score_analysis["result"] is not None
+                    else 0
+                ),
+                "groups": (
+                    len(gene_score_analysis["result"]["groups"])
+                    if gene_score_analysis["result"] is not None
+                    else 0
+                ),
+                "marker_rows": int(len(gene_score_analysis["markers"])),
+                "params": _json_safe(
+                    (
+                        gene_score_analysis["result"]["params"]
+                        if gene_score_analysis["result"] is not None
+                        else {}
+                    )
+                ),
+                "summary": gene_score_analysis["summary"].to_dict(
+                    orient="records"
+                ),
             },
         },
         "positive_tf_regulators": {
@@ -1324,6 +1537,12 @@ def _print_summary(manifest: dict[str, Any], output_dir: Path) -> None:
         "Peak DE markers:",
         manifest["differential_analysis"]["peaks"]["marker_rows"],
     )
+    genescore = manifest["differential_analysis"].get("genescore", {})
+    if genescore.get("status") == "success":
+        print(
+            "GeneScore DE markers:",
+            genescore.get("marker_rows", 0),
+        )
     print(
         "Motif DE markers:",
         manifest["differential_analysis"]["motifs"]["marker_rows"],
