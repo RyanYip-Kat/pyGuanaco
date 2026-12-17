@@ -12,8 +12,10 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 from scipy.spatial import cKDTree
+from scipy.stats import rankdata
 from scipy.stats import t as student_t
 
+from ..utils.atac import resolve_reduced_dims
 from ._core import (
     DimensionError,
     Timer,
@@ -27,6 +29,7 @@ from ._core import (
 )
 from .genes import (
     annotate_peaks_with_genes,
+    get_gene_annotation,
 )
 from .motifs import _bh_fdr, _observed_levels
 
@@ -36,109 +39,261 @@ def add_peak2gene_links(
     *,
     gene_adata: ad.AnnData | None = None,
     gtf_path: Any | None = None,
+    use_matrix: str = "GeneIntegrationMatrix",
     groupby: str | None = None,
-    reduced_dims: str = "X_pca",
+    reduced_dims: str = "X_lsi",
+    dims_to_use: list[int] | None = None,
+    scale_dims: bool | None = None,
+    cor_cutoff: float = 0.75,
+    cells_to_use: list[str] | None = None,
+    exclude_chr: list[str] | None = None,
     max_dist: int = 250_000,
     k: int = 100,
     knn_iteration: int = 500,
     overlap_cutoff: float = 0.8,
+    scale_to: float = 10_000.0,
     log2_norm: bool = True,
+    prediction_cutoff: float | None = 0.4,
     seed: int = 1,
     layer: str | None = None,
+    threads: int | None = None,
     force: bool = False,
     verbose: bool = True,
 ) -> ad.AnnData:
-    """Correlate peak accessibility with gene expression near gene TSSs."""
+    """Compute ArchR-aligned peak-to-gene correlations across KNN metacells."""
     require_anndata(adata)
     if "peak2gene_links" in adata.uns and not force:
         return adata
     timer = Timer()
+    del threads
 
-    peak_matrix = get_peak_matrix(adata, layer=layer)
-    candidate_links = annotate_peaks_with_genes(
-        adata,
-        gtf_path=gtf_path,
-        max_dist=max_dist,
-    )
-    if candidate_links.empty:
-        raise ValidationError(
-            f"No peak–gene pairs were found within {max_dist} bp of a TSS"
+    peak_matrix_full = get_peak_matrix(adata, layer=layer)
+    gene_matrix_full, gene_names, peak_cell_indices, gene_cell_indices = (
+        _resolve_gene_matrix(
+            adata,
+            gene_adata,
+            use_matrix=use_matrix,
         )
-
-    gene_matrix, gene_names, peak_cell_indices, gene_cell_indices = (
-        _resolve_gene_matrix(adata, gene_adata)
     )
-    if peak_cell_indices is not None:
-        peak_matrix = peak_matrix[peak_cell_indices]
-    if gene_cell_indices is not None:
-        gene_matrix = gene_matrix[gene_cell_indices]
+    if peak_cell_indices is None:
+        common_cell_indices = np.arange(adata.n_obs, dtype=np.int64)
+        gene_matrix = gene_matrix_full
+    else:
+        common_cell_indices = np.asarray(peak_cell_indices, dtype=np.int64)
+        gene_matrix = gene_matrix_full[
+            np.asarray(gene_cell_indices, dtype=np.int64)
+        ]
+    peak_matrix = peak_matrix_full[common_cell_indices]
     if peak_matrix.shape[0] != gene_matrix.shape[0]:
         raise DimensionError(
             "Peak and gene matrices have different cell counts after alignment"
         )
 
+    keep_cells = np.ones(common_cell_indices.size, dtype=bool)
+    prediction_filtered = 0
+    if (
+        gene_adata is None
+        and prediction_cutoff is not None
+        and "predictedScore" in adata.obs
+    ):
+        scores = pd.to_numeric(
+            adata.obs["predictedScore"],
+            errors="coerce",
+        ).to_numpy(dtype=float)
+        score_keep = np.isfinite(scores) & (
+            scores > float(prediction_cutoff)
+        )
+        keep_cells &= score_keep[common_cell_indices]
+        prediction_filtered = int((~keep_cells).sum())
+    if cells_to_use is not None:
+        requested_cells = {str(name) for name in cells_to_use}
+        available = adata.obs_names[common_cell_indices].astype(str)
+        missing = sorted(requested_cells - set(available.tolist()))
+        if missing:
+            raise KeyError(f"Cells not found in AnnData: {missing}")
+        keep_cells &= np.isin(available, list(requested_cells))
+    selected = np.flatnonzero(keep_cells)
+    common_cell_indices = common_cell_indices[selected]
+    peak_matrix = peak_matrix[selected]
+    gene_matrix = gene_matrix[selected]
+    n_cells = int(common_cell_indices.size)
+    if n_cells < 3:
+        raise ValidationError(
+            "Peak-to-gene correlation requires at least three cells"
+        )
+
+    dims_used: list[int] = []
+    resolved_scale_dims = bool(scale_dims) if scale_dims is not None else False
+    if groupby is not None:
+        groups = _resolve_cell_groups(
+            adata,
+            n_cells=n_cells,
+            cell_indices=common_cell_indices,
+            groupby=groupby,
+            reduced_dims=reduced_dims,
+            k=k,
+            knn_iteration=knn_iteration,
+            overlap_cutoff=overlap_cutoff,
+            seed=seed,
+        )
+    else:
+        coordinates, dims_used, resolved_scale_dims = (
+            _resolve_archr_reduced_dims(
+                adata,
+                reduced_dims,
+                dims_to_use=dims_to_use,
+                scale_dims=scale_dims,
+                cor_cutoff=cor_cutoff,
+            )
+        )
+        groups = _build_cell_aggregates_from_coords(
+            coordinates[common_cell_indices],
+            k=k,
+            knn_iteration=knn_iteration,
+            overlap_cutoff=overlap_cutoff,
+            seed=seed,
+        )
+    if len(groups) < 3:
+        raise ValidationError(
+            "Peak-to-gene correlation requires at least three cell groups"
+        )
+
+    coordinates = get_peak_coordinates(adata)
+    chroms = coordinates["chrom"].astype(str).to_numpy()
+    excluded = {str(chrom) for chrom in (exclude_chr or [])}
+    included_peaks = np.flatnonzero(~np.isin(chroms, list(excluded)))
+    if included_peaks.size == 0:
+        raise ValidationError("No peaks remain after exclude_chr filtering")
+    gene_chroms = _gene_feature_chroms(
+        adata,
+        gene_names,
+        gene_adata=gene_adata,
+        gtf_path=gtf_path,
+    )
+    if excluded and gene_chroms is not None:
+        included_genes = np.flatnonzero(
+            ~np.isin(gene_chroms, list(excluded))
+        )
+    else:
+        included_genes = np.arange(len(gene_names), dtype=int)
+    if included_genes.size == 0:
+        raise ValidationError("No genes remain after exclude_chr filtering")
+
+    peak_group = _normalized_group_matrix(
+        peak_matrix[:, included_peaks],
+        groups,
+        scale_to=scale_to,
+        log2_norm=log2_norm,
+    )
+    gene_group = _normalized_group_matrix(
+        gene_matrix[:, included_genes],
+        groups,
+        scale_to=scale_to,
+        log2_norm=log2_norm,
+    )
+    peak_lookup = np.full(adata.n_vars, -1, dtype=np.int32)
+    peak_lookup[included_peaks] = np.arange(
+        included_peaks.size,
+        dtype=np.int32,
+    )
+    gene_lookup = np.full(len(gene_names), -1, dtype=np.int32)
+    gene_lookup[included_genes] = np.arange(
+        included_genes.size,
+        dtype=np.int32,
+    )
+
+    expression_annotation = _expression_gene_annotation(
+        adata,
+        gene_names,
+        gtf_path=gtf_path,
+    )
+    candidate_links = annotate_peaks_with_genes(
+        adata,
+        gtf_path=gtf_path,
+        max_dist=max_dist,
+        genes=expression_annotation,
+    )
+    if candidate_links.empty:
+        raise ValidationError(
+            f"No peak–gene pairs were found within {max_dist} bp of a TSS"
+        )
     lookup = _gene_expression_lookup(gene_names)
-    expression_indices: list[int] = []
-    kept_rows: list[int] = []
-    for row_index, row in candidate_links.iterrows():
-        expr_index = lookup.get(str(row["geneName"]))
-        if expr_index is None:
-            expr_index = lookup.get(str(row["gene_id"]))
-        if expr_index is None:
-            expr_index = lookup.get(str(row["gene_id"]).split(".")[0])
-        if expr_index is not None:
-            kept_rows.append(row_index)
-            expression_indices.append(expr_index)
-    if not kept_rows:
+    expression_indices = np.full(len(candidate_links), -1, dtype=np.int32)
+    for column in ("geneName", "gene_id"):
+        unresolved = expression_indices < 0
+        if not unresolved.any():
+            break
+        mapped = candidate_links[column].astype(str).map(lookup)
+        expression_indices[unresolved] = (
+            mapped.loc[unresolved].fillna(-1).to_numpy(dtype=np.int32)
+        )
+    unresolved = expression_indices < 0
+    if unresolved.any():
+        base_ids = (
+            candidate_links["gene_id"]
+            .astype(str)
+            .str.split(".")
+            .str[0]
+        )
+        mapped = base_ids.map(lookup)
+        expression_indices[unresolved] = (
+            mapped.loc[unresolved].fillna(-1).to_numpy(dtype=np.int32)
+        )
+
+    candidate_links["gene_idx_expression"] = expression_indices
+    peak_positions = peak_lookup[
+        candidate_links["peak_idx"].to_numpy(dtype=np.int32)
+    ]
+    gene_positions = gene_lookup[expression_indices]
+    kept = (
+        (expression_indices >= 0)
+        & (peak_positions >= 0)
+        & (gene_positions >= 0)
+        & (~candidate_links["chrom"].astype(str).isin(excluded).to_numpy())
+    )
+    candidate_links = candidate_links.loc[kept].reset_index(drop=True)
+    peak_positions = peak_positions[kept]
+    gene_positions = gene_positions[kept]
+    if candidate_links.empty:
         raise ValidationError(
             "No candidate genes match the gene-expression matrix"
         )
-    candidate_links = candidate_links.loc[kept_rows].reset_index(drop=True)
-    candidate_links["gene_idx_expression"] = expression_indices
 
-    groups = _resolve_cell_groups(
-        adata,
-        n_cells=peak_matrix.shape[0],
-        cell_indices=peak_cell_indices,
-        groupby=groupby,
-        reduced_dims=reduced_dims,
-        k=k,
-        knn_iteration=knn_iteration,
-        overlap_cutoff=overlap_cutoff,
-        seed=seed,
-    )
-    peak_group = _group_means(peak_matrix, groups)
-    gene_group = _group_means(gene_matrix, groups)
-    if log2_norm:
-        if peak_group.size and np.nanmin(peak_group) >= 0:
-            peak_group = np.log2(peak_group + 1.0)
-        if gene_group.size and np.nanmin(gene_group) >= 0:
-            gene_group = np.log2(gene_group + 1.0)
-
-    peak_indices = candidate_links["peak_idx"].to_numpy(dtype=np.int32)
-    gene_indices = np.asarray(expression_indices, dtype=np.int32)
     correlations = _row_correlations(
-        peak_indices,
-        gene_indices,
+        peak_positions,
+        gene_positions,
         peak_group,
         gene_group,
     )
     n_groups = len(groups)
-    if n_groups < 3:
-        raise ValidationError(
-            "Peak-to-gene correlation requires at least three cell groups"
-        )
     degrees = n_groups - 2
     clipped = np.clip(correlations, -0.999999, 0.999999)
     t_stat = clipped * np.sqrt(degrees / np.maximum(1.0 - clipped**2, 1e-15))
     pvalues = 2.0 * student_t.sf(np.abs(t_stat), degrees)
     pvalues = np.where(np.isfinite(correlations), pvalues, np.nan)
     fdr = _bh_fdr(pvalues)
+    variance_atac = (
+        peak_group.var(axis=1, ddof=1)
+        if peak_group.shape[1] > 1
+        else np.zeros(peak_group.shape[0], dtype=float)
+    )
+    variance_rna = (
+        gene_group.var(axis=1, ddof=1)
+        if gene_group.shape[1] > 1
+        else np.zeros(gene_group.shape[0], dtype=float)
+    )
+    quantile_atac = _rank_quantiles(variance_atac)
+    quantile_rna = _rank_quantiles(variance_rna)
 
     result = candidate_links.copy()
     result["correlation"] = correlations
+    result["TStat"] = t_stat
     result["Pval"] = pvalues
     result["FDR"] = fdr
+    result["VarATAC"] = variance_atac[peak_positions]
+    result["VarRNA"] = variance_rna[gene_positions]
+    result["VarQATAC"] = quantile_atac[peak_positions]
+    result["VarQRNA"] = quantile_rna[gene_positions]
     result = result.sort_values(
         ["FDR", "distance", "peakName", "geneName"],
         na_position="last",
@@ -148,10 +303,27 @@ def add_peak2gene_links(
     adata.uns["peak2gene_links_params"] = {
         "groupby": groupby,
         "reduced_dims": reduced_dims,
+        "dims_used": [int(dimension) for dimension in dims_used],
+        "scale_dims": bool(resolved_scale_dims),
+        "cor_cutoff": float(cor_cutoff),
         "n_groups": int(n_groups),
         "max_dist": int(max_dist),
+        "scale_to": float(scale_to),
         "log2_norm": bool(log2_norm),
         "layer": layer,
+        "use_matrix": str(use_matrix),
+        "k": int(k),
+        "knn_iteration": int(knn_iteration),
+        "overlap_cutoff": float(overlap_cutoff),
+        "prediction_cutoff": (
+            float(prediction_cutoff)
+            if prediction_cutoff is not None
+            else None
+        ),
+        "prediction_filtered": prediction_filtered,
+        "n_cells": n_cells,
+        "exclude_chr": sorted(excluded),
+        "seed": int(seed),
     }
     if verbose:
         log_message(
@@ -166,10 +338,13 @@ def get_peak2gene_links(
     adata: ad.AnnData,
     *,
     cor_cutoff: float = 0.45,
+    fdr_cutoff: float | None = 1e-4,
+    var_cutoff_atac: float | None = 0.25,
+    var_cutoff_rna: float | None = 0.25,
     resolution: int = 1,
     return_loops: bool = True,
 ) -> pd.DataFrame:
-    """Retrieve stored peak–gene links, optionally filtered by correlation."""
+    """Retrieve stored peak–gene links using ArchR-compatible filters."""
     require_anndata(adata)
     stored = adata.uns.get("peak2gene_links")
     if stored is None:
@@ -183,24 +358,86 @@ def get_peak2gene_links(
     )
     if "correlation" not in frame:
         raise ValidationError("Stored peak2gene_links has no correlation column")
-    filtered = frame.loc[
-        frame["correlation"].astype(float) >= float(cor_cutoff)
-    ].copy()
+    correlations = frame["correlation"].astype(float)
+    if float(cor_cutoff) >= 0:
+        keep = correlations >= float(cor_cutoff)
+    else:
+        keep = correlations <= float(cor_cutoff)
+    if fdr_cutoff is not None and "FDR" in frame:
+        keep &= frame["FDR"].astype(float) <= float(fdr_cutoff)
+    if var_cutoff_atac is not None and "VarQATAC" in frame:
+        keep &= frame["VarQATAC"].astype(float) > float(var_cutoff_atac)
+    if var_cutoff_rna is not None and "VarQRNA" in frame:
+        keep &= frame["VarQRNA"].astype(float) > float(var_cutoff_rna)
+    filtered = frame.loc[keep].copy()
     if return_loops and not filtered.empty:
-        if "start1" not in filtered:
-            filtered["start1"] = (
-                filtered["peak_start"].astype(int) // int(resolution)
-            ) * int(resolution)
-        if "end1" not in filtered:
-            filtered["end1"] = (
-                filtered["peak_end"].astype(int) // int(resolution)
-            ) * int(resolution)
+        if {"peak_start", "peak_end"}.issubset(filtered.columns):
+            peak_positions = (
+                filtered["peak_start"].astype(np.int64).to_numpy()
+                + filtered["peak_end"].astype(np.int64).to_numpy()
+            ) // 2
+        elif {"start1", "end1"}.issubset(filtered.columns):
+            peak_positions = (
+                filtered["start1"].astype(np.int64).to_numpy()
+                + filtered["end1"].astype(np.int64).to_numpy()
+            ) // 2
+        else:
+            raise ValidationError(
+                "Peak-to-gene links require peak_start/peak_end coordinates"
+            )
+        if "gene_tss" in filtered:
+            gene_positions = filtered["gene_tss"].astype(np.int64).to_numpy()
+        elif {"start2", "end2"}.issubset(filtered.columns):
+            gene_positions = (
+                filtered["start2"].astype(np.int64).to_numpy()
+                + filtered["end2"].astype(np.int64).to_numpy()
+            ) // 2
+        else:
+            raise ValidationError(
+                "Peak-to-gene links require gene_tss coordinates"
+            )
+        if resolution is not None:
+            resolution_value = int(resolution)
+            peak_anchors = (
+                peak_positions // resolution_value
+            ) * resolution_value + resolution_value // 2
+            gene_anchors = (
+                gene_positions // resolution_value
+            ) * resolution_value + resolution_value // 2
+        else:
+            peak_anchors = peak_positions
+            gene_anchors = gene_positions
+        lower = np.minimum(peak_anchors, gene_anchors)
+        upper = np.maximum(peak_anchors, gene_anchors)
+        filtered["start1"] = peak_anchors
+        filtered["end1"] = peak_anchors
+        filtered["start2"] = gene_anchors
+        filtered["end2"] = gene_anchors
+        filtered["start"] = lower
+        filtered["end"] = upper
+        filtered["value"] = filtered["correlation"].astype(float)
+        filtered = filtered.loc[filtered["end"] > filtered["start"]]
+        chromosome_column = (
+            "chrom" if "chrom" in filtered.columns else "seqnames"
+        )
+        filtered = (
+            filtered.sort_values(
+                ["correlation", "start", "end"],
+                ascending=[False, True, True],
+                kind="stable",
+            )
+            .drop_duplicates(
+                [chromosome_column, "start", "end"],
+                keep="first",
+            )
+            .reset_index(drop=True)
+        )
     return filtered.reset_index(drop=True)
 
 
 def add_co_accessibility(
     adata: ad.AnnData,
-    reduced_dims: str = "X_pca",
+    reduced_dims: str = "X_lsi",
     *,
     dims_to_use: list[int] | None = None,
     scale_dims: bool | None = None,
@@ -225,10 +462,13 @@ def add_co_accessibility(
     timer = Timer()
     del threads
 
-    coords = get_reduced_dims(adata, reduced_dims)
-    if dims_to_use is not None:
-        dimensions = [dims_to_use] if isinstance(dims_to_use, int) else list(dims_to_use)
-        coords = coords[:, dimensions]
+    coords, dims_used, resolved_scale_dims = _resolve_archr_reduced_dims(
+        adata,
+        reduced_dims,
+        dims_to_use=dims_to_use,
+        scale_dims=scale_dims,
+        cor_cutoff=cor_cutoff,
+    )
     cell_positions = np.arange(adata.n_obs, dtype=np.int64)
     peak_matrix = get_peak_matrix(adata)
     if cells_to_use is not None:
@@ -242,11 +482,6 @@ def add_co_accessibility(
         )
         coords = coords[cell_positions]
         peak_matrix = peak_matrix[cell_positions]
-    if scale_dims:
-        means = coords.mean(axis=0)
-        stds = coords.std(axis=0)
-        stds[stds == 0] = 1.0
-        coords = (coords - means) / stds
 
     groups = _build_cell_aggregates_from_coords(
         coords,
@@ -255,30 +490,27 @@ def add_co_accessibility(
         overlap_cutoff=overlap_cutoff,
         seed=seed,
     )
-    peak_group = _group_means(peak_matrix, groups)
-    group_totals = np.asarray(
-        [
-            float(np.asarray(peak_matrix[rows, :].sum()).ravel()[0])
-            for rows in groups
-        ],
-        dtype=float,
-    )
-    peak_group = peak_group * (
-        float(scale_to) / np.maximum(group_totals, 1e-9)
-    )[None, :]
-    if log2_norm and peak_group.size and np.nanmin(peak_group) >= 0:
-        peak_group = np.log2(peak_group + 1.0)
-
     coordinates = get_peak_coordinates(adata)
     chroms = coordinates["chrom"].to_numpy()
+    excluded = set(exclude_chr or [])
+    included_peaks = np.flatnonzero(
+        ~np.isin(chroms.astype(str), list(excluded))
+    )
+    if included_peaks.size < 2:
+        raise ValidationError("No peaks remain after exclude_chr filtering")
+    peak_group = _normalized_group_matrix(
+        peak_matrix[:, included_peaks],
+        groups,
+        scale_to=scale_to,
+        log2_norm=log2_norm,
+    )
     summits = (
         coordinates["start"].to_numpy(dtype=np.int64)
         + coordinates["end"].to_numpy(dtype=np.int64)
     ) // 2
-    excluded = set(exclude_chr or [])
     p1_parts: list[np.ndarray] = []
     p2_parts: list[np.ndarray] = []
-    for chrom in sorted(set(chroms.tolist()) - excluded):
+    for chrom in sorted(set(chroms[included_peaks].tolist())):
         peak_indices = np.flatnonzero(chroms == chrom)
         if peak_indices.size < 2:
             continue
@@ -305,7 +537,14 @@ def add_co_accessibility(
     p1 = np.concatenate(p1_parts)
     p2 = np.concatenate(p2_parts)
 
-    correlations = _row_correlations(p1, p2, peak_group, peak_group)
+    peak_lookup = np.full(adata.n_vars, -1, dtype=np.int32)
+    peak_lookup[included_peaks] = np.arange(included_peaks.size, dtype=np.int32)
+    correlations = _row_correlations(
+        peak_lookup[p1],
+        peak_lookup[p2],
+        peak_group,
+        peak_group,
+    )
     degrees = max(len(groups) - 2, 1)
     clipped = np.clip(correlations, -0.999999, 0.999999)
     t_stat = clipped * np.sqrt(degrees / np.maximum(1.0 - clipped**2, 1e-15))
@@ -318,6 +557,10 @@ def add_co_accessibility(
         else np.zeros(peak_group.shape[0], dtype=float)
     )
     quantiles = _rank_quantiles(variability)
+    variability1 = variability[peak_lookup[p1]]
+    variability2 = variability[peak_lookup[p2]]
+    quantile1 = quantiles[peak_lookup[p1]]
+    quantile2 = quantiles[peak_lookup[p2]]
 
     frame = pd.DataFrame(
         {
@@ -330,10 +573,10 @@ def add_co_accessibility(
             "TStat": t_stat,
             "Pval": pvalues,
             "FDR": fdr,
-            "Variability1": variability[p1],
-            "Variability2": variability[p2],
-            "VarQuantile1": quantiles[p1],
-            "VarQuantile2": quantiles[p2],
+            "Variability1": variability1,
+            "Variability2": variability2,
+            "VarQuantile1": quantile1,
+            "VarQuantile2": quantile2,
         }
     ).sort_values(["FDR", "correlation"], ascending=[True, False], na_position="last")
     adata.uns["co_accessibility"] = frame.reset_index(drop=True).to_dict(orient="list")
@@ -344,6 +587,11 @@ def add_co_accessibility(
         "n_groups": len(groups),
         "k": int(k),
         "overlap_cutoff": float(overlap_cutoff),
+        "dims_used": [int(dimension) for dimension in dims_used],
+        "scale_dims": bool(resolved_scale_dims),
+        "scale_to": float(scale_to),
+        "log2_norm": bool(log2_norm),
+        "exclude_chr": sorted(excluded),
     }
     if verbose:
         log_message(
@@ -375,10 +623,48 @@ def get_co_accessibility(
         frame["correlation"].astype(float) >= float(cor_cutoff)
     ].copy()
     if return_loops and not filtered.empty:
-        for column in ("start1", "end1", "start2", "end2"):
-            filtered[column] = (
-                filtered[column].astype(int) // int(resolution)
-            ) * int(resolution)
+        summit1 = (
+            filtered["start1"].astype(np.int64).to_numpy()
+            + filtered["end1"].astype(np.int64).to_numpy()
+        ) // 2
+        summit2 = (
+            filtered["start2"].astype(np.int64).to_numpy()
+            + filtered["end2"].astype(np.int64).to_numpy()
+        ) // 2
+        if resolution is not None:
+            resolution_value = int(resolution)
+            anchor1 = (
+                summit1 // resolution_value
+            ) * resolution_value + resolution_value // 2
+            anchor2 = (
+                summit2 // resolution_value
+            ) * resolution_value + resolution_value // 2
+        else:
+            anchor1 = summit1
+            anchor2 = summit2
+        lower = np.minimum(anchor1, anchor2)
+        upper = np.maximum(anchor1, anchor2)
+        filtered["start1"] = anchor1
+        filtered["end1"] = anchor1
+        filtered["start2"] = anchor2
+        filtered["end2"] = anchor2
+        filtered["start"] = lower
+        filtered["end"] = upper
+        filtered["value"] = filtered["correlation"].astype(float)
+        filtered = filtered.loc[filtered["end"] > filtered["start"]]
+        if "seqnames" in filtered.columns:
+            deduplicate = ["seqnames", "start", "end"]
+        else:
+            deduplicate = ["start", "end"]
+        filtered = (
+            filtered.sort_values(
+                ["correlation", "start", "end"],
+                ascending=[False, True, True],
+                kind="stable",
+            )
+            .drop_duplicates(deduplicate, keep="first")
+            .reset_index(drop=True)
+        )
     return filtered.reset_index(drop=True)
 
 
@@ -523,7 +809,7 @@ def correlate_matrices(
             "matrix2": key2,
         }
     )
-    frame.attrs["n_groups"] = int(len(groups))
+    frame.attrs["n_groups"] = len(groups)
     frame.attrs["correlation_grouping"] = (
         "knn_metacells" if groupby is None else f"obs:{groupby}"
     )
@@ -688,8 +974,8 @@ def identify_positive_tf_regulators(
         "gene_matrix": str(gene_matrix),
         "motif_matrix": str(motif_key),
         "reduced_dims": str(reduced_dims),
-        "n_groups": int(len(max_delta_groups)),
-        "n_max_delta_groups": int(len(max_delta_groups)),
+        "n_groups": len(max_delta_groups),
+        "n_max_delta_groups": len(max_delta_groups),
         "n_correlation_groups": n_correlation_groups,
         "max_delta_grouping": (
             f"obs:{group_by}" if group_by is not None else "knn_metacells"
@@ -700,7 +986,7 @@ def identify_positive_tf_regulators(
         "knn_iteration": int(knn_iteration),
         "overlap_cutoff": float(overlap_cutoff),
         "seed": int(seed),
-        "n_tfs": int(len(result)),
+        "n_tfs": len(result),
         "cor_threshold": float(cor_threshold),
         "padj_threshold": float(padj_threshold),
         "delta_quantile": float(delta_quantile),
@@ -761,6 +1047,8 @@ def get_positive_tf_regulators(
 def _resolve_gene_matrix(
     adata: ad.AnnData,
     gene_adata: ad.AnnData | None,
+    *,
+    use_matrix: str = "GeneIntegrationMatrix",
 ) -> tuple[sparse.csr_matrix, list[str], np.ndarray | None, np.ndarray | None]:
     if gene_adata is not None:
         require_anndata(gene_adata)
@@ -782,37 +1070,98 @@ def _resolve_gene_matrix(
             np.asarray(gene_positions, dtype=np.int64),
         )
 
-    candidates = [
-        ("GeneIntegrationMatrix", ("GeneIntegrationMatrix_genes", "GeneIntegrationMatrix_names")),
-        ("GeneExpressionMatrix", ("GeneExpressionMatrix_genes", "GeneExpressionMatrix_names")),
-        ("GeneScoreMatrix", ("GeneScoreMatrix_genes", "GeneScoreMatrix_names", "gene_score_varnames")),
-    ]
-    for key, uns_options in candidates:
-        if key not in adata.obsm:
-            continue
-        names = next(
-            (adata.uns.get(option) for option in uns_options if adata.uns.get(option) is not None),
-            None,
+    key = str(use_matrix)
+    if key not in adata.obsm:
+        raise ValidationError(
+            f"Gene-expression matrix {key!r} is not available in adata.obsm"
         )
-        if names is None:
-            raise ValidationError(
-                f"obsm[{key!r}] exists but no gene names were found in uns"
-            )
-        matrix = np.asarray(adata.obsm[key], dtype=np.float64)
-        if matrix.shape[0] != adata.n_obs:
-            raise DimensionError(
-                f"obsm[{key!r}] must have {adata.n_obs} rows, got {matrix.shape}"
-            )
-        return (
-            sparse.csr_matrix(matrix),
-            [str(name) for name in names],
-            None,
-            None,
-        )
-    raise ValidationError(
-        "No gene-expression matrix found. Pass gene_adata or provide "
-        "obsm['GeneIntegrationMatrix'] / obsm['GeneScoreMatrix'] with gene names in uns."
+    options = [f"{key}_genes", f"{key}_names", f"{key}_features"]
+    if key == "GeneScoreMatrix":
+        options.append("gene_score_varnames")
+    names = next(
+        (
+            adata.uns.get(option)
+            for option in options
+            if adata.uns.get(option) is not None
+        ),
+        None,
     )
+    if names is None:
+        raise ValidationError(
+            f"obsm[{key!r}] exists but no gene names were found in uns"
+        )
+    raw_matrix = adata.obsm[key]
+    if sparse.issparse(raw_matrix):
+        matrix = sparse.csr_matrix(raw_matrix, dtype=np.float64)
+    else:
+        matrix = np.asarray(raw_matrix, dtype=np.float64)
+    if matrix.shape[0] != adata.n_obs:
+        raise DimensionError(
+            f"obsm[{key!r}] must have {adata.n_obs} rows, got {matrix.shape}"
+        )
+    return (
+        sparse.csr_matrix(matrix),
+        [str(name) for name in names],
+        None,
+        None,
+    )
+
+
+def _gene_feature_chroms(
+    adata: ad.AnnData,
+    gene_names: list[str],
+    *,
+    gene_adata: ad.AnnData | None,
+    gtf_path: Any | None,
+) -> np.ndarray | None:
+    if gene_adata is not None and "chrom" in gene_adata.var:
+        chroms = gene_adata.var.reindex(gene_names)["chrom"].astype(str)
+        if chroms.notna().any():
+            return chroms.fillna("").to_numpy()
+    try:
+        annotation = get_gene_annotation(adata, gtf_path)
+    except (ValidationError, FileNotFoundError, ValueError):
+        return None
+    if "chrom" not in annotation:
+        return None
+    lookup: dict[str, str] = {}
+    for _, row in annotation.iterrows():
+        chrom = str(row["chrom"])
+        gene_name = str(row.get("gene_name", ""))
+        gene_id = str(row.get("gene_id", ""))
+        if gene_name:
+            lookup.setdefault(gene_name, chrom)
+        if gene_id:
+            lookup.setdefault(gene_id, chrom)
+            lookup.setdefault(gene_id.split(".")[0], chrom)
+    return np.asarray(
+        [lookup.get(str(name), "") for name in gene_names],
+        dtype=str,
+    )
+
+
+def _expression_gene_annotation(
+    adata: ad.AnnData,
+    gene_names: list[str],
+    *,
+    gtf_path: Any | None,
+) -> pd.DataFrame | None:
+    try:
+        annotation = get_gene_annotation(adata, gtf_path)
+    except (ValidationError, FileNotFoundError, ValueError):
+        return None
+    required = {"chrom", "gene_name", "gene_id", "tss"}
+    if not required.issubset(annotation.columns):
+        return None
+    names = {str(name) for name in gene_names}
+    bases = {name.split(".")[0] for name in names}
+    mask = (
+        annotation["gene_name"].astype(str).isin(names)
+        | annotation["gene_id"].astype(str).isin(names)
+        | annotation["gene_id"].astype(str).str.split(".").str[0].isin(bases)
+    )
+    subset = annotation.loc[mask].copy()
+    return subset if not subset.empty else None
 
 
 def _gene_expression_lookup(gene_names: list[str]) -> dict[str, int]:
@@ -871,6 +1220,80 @@ def _resolve_cell_groups(
     )
 
 
+def _resolve_archr_reduced_dims(
+    adata: ad.AnnData,
+    reduced_dims: str,
+    *,
+    dims_to_use: list[int] | int | None,
+    scale_dims: bool | None,
+    cor_cutoff: float | None,
+) -> tuple[np.ndarray, list[int], bool]:
+    if reduced_dims not in adata.obsm:
+        raise ValidationError(
+            f"Reduced dimensions {reduced_dims!r} not found in obsm; "
+            f"available: {list(adata.obsm.keys())}"
+        )
+    full_width = int(np.asarray(adata.obsm[reduced_dims]).shape[1])
+    if dims_to_use is None:
+        requested = list(range(min(30, full_width)))
+    elif isinstance(dims_to_use, (int, np.integer)):
+        requested = [int(dims_to_use)]
+    else:
+        requested = [int(dimension) for dimension in dims_to_use]
+    if not requested:
+        raise ValidationError("dims_to_use must contain at least one dimension")
+    if len(set(requested)) != len(requested):
+        raise ValidationError("dims_to_use must not contain duplicates")
+    if any(dimension < 0 or dimension >= full_width for dimension in requested):
+        raise ValidationError(
+            f"dims_to_use must be 0-based indices in [0, {full_width - 1}]"
+        )
+
+    params = adata.uns.get(f"{reduced_dims}_params", {})
+    if not isinstance(params, dict):
+        params = {}
+    resolved_scale_dims = (
+        bool(params.get("scaleDims", False))
+        if scale_dims is None
+        else bool(scale_dims)
+    )
+    depth_correlations = adata.uns.get(f"{reduced_dims}_depth_correlations")
+    if cor_cutoff is not None and depth_correlations is not None:
+        correlation_array = np.asarray(depth_correlations, dtype=float)
+        if correlation_array.ndim == 2:
+            row = (
+                1
+                if resolved_scale_dims and correlation_array.shape[0] > 1
+                else 0
+            )
+            correlations = correlation_array[row]
+        else:
+            correlations = correlation_array
+        if correlations.shape[0] != full_width:
+            correlations = np.zeros(full_width, dtype=float)
+        kept_dimensions = [
+            dimension
+            for dimension in requested
+            if abs(float(correlations[dimension])) <= float(cor_cutoff)
+        ]
+        if not kept_dimensions:
+            raise ValidationError(
+                f"All requested dimensions exceeded cor_cutoff={cor_cutoff} "
+                f"for {reduced_dims!r}"
+            )
+    else:
+        kept_dimensions = requested
+
+    coordinates = resolve_reduced_dims(
+        adata,
+        reduced_dims,
+        dims_to_use=requested,
+        scale_dims=resolved_scale_dims,
+        cor_cutoff=cor_cutoff,
+    )
+    return coordinates, kept_dimensions, resolved_scale_dims
+
+
 def _build_cell_aggregates_from_coords(
     coords: np.ndarray,
     *,
@@ -916,10 +1339,8 @@ def _rank_quantiles(values: np.ndarray) -> np.ndarray:
     finite = np.isfinite(array)
     if not np.any(finite):
         return result
-    order = np.argsort(array[finite])
-    ranks = np.empty(order.size, dtype=float)
-    ranks[order] = (np.arange(order.size) + 0.5) / order.size
-    result[finite] = ranks
+    ranks = rankdata(array[finite], method="average")
+    result[finite] = np.trunc(ranks) / float(array[finite].size)
     return result
 
 
@@ -938,6 +1359,40 @@ def _group_means(
             csr[rows, :].mean(axis=0)
         ).ravel()
     return output
+
+
+def _group_sums(
+    matrix: sparse.spmatrix | np.ndarray,
+    groups: list[np.ndarray],
+) -> np.ndarray:
+    csr = (
+        matrix.tocsr()
+        if sparse.issparse(matrix)
+        else sparse.csr_matrix(np.asarray(matrix, dtype=np.float64))
+    )
+    output = np.zeros((csr.shape[1], len(groups)), dtype=np.float64)
+    for group_index, rows in enumerate(groups):
+        output[:, group_index] = np.asarray(
+            csr[rows, :].sum(axis=0)
+        ).ravel()
+    return output
+
+
+def _normalized_group_matrix(
+    matrix: sparse.spmatrix | np.ndarray,
+    groups: list[np.ndarray],
+    *,
+    scale_to: float,
+    log2_norm: bool,
+) -> np.ndarray:
+    group_sums = _group_sums(matrix, groups)
+    totals = group_sums.sum(axis=0, keepdims=True)
+    normalized = group_sums * (
+        float(scale_to) / np.maximum(totals, 1e-9)
+    )
+    if log2_norm:
+        normalized = np.log2(normalized + 1.0)
+    return normalized
 
 
 def _row_correlations(

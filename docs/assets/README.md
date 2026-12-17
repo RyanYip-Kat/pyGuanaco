@@ -21,6 +21,10 @@
 | `atac-trajectory-embedding.png` | `output/atac/figures/trajectory_embedding.png` | `pipeline_atac.py` |
 | `atac-trajectory-heatmap.png` | `output/atac/figures/trajectory_heatmap.png` | `pipeline_atac.py` |
 | `atac-track.png` | `output/atac/figures/track_locus.png` | `pipeline_atac.py` |
+| `atac-coaccessibility-browser.png` | `output/atac/co2p2g/figures/coaccessibility_browser_track.png` | `co2p2g_atac.py` |
+| `atac-peak2gene-browser.png` | `output/atac/co2p2g/figures/peak2gene_browser_track.png` | `co2p2g_atac.py` |
+| `atac-co2p2g-combined.png` | `output/atac/co2p2g/figures/combined_browser_track.png` | `co2p2g_atac.py` |
+| `atac-peak2gene-heatmap.png` | `output/atac/co2p2g/figures/peak2gene_heatmap.png` | `co2p2g_atac.py` |
 
 真实输入：
 
@@ -33,4 +37,5 @@
 .venv/bin/python pipeline_rna.py
 .venv/bin/python pipeline_atac.py
 .venv/bin/python plots_de_scatac.py
+.venv/bin/python co2p2g_atac.py --figure-format html --force
 ```

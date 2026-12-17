@@ -1,6 +1,6 @@
 {
   "dataset": {
-    "embedding_key": "X_umap",
+    "embedding_key": "X_tsne",
     "groupby": "Clusters",
     "groups": [
       "1",
@@ -251,12 +251,12 @@
     }
   },
   "h5ad": {
-    "bytes": 921286198,
+    "bytes": 921241719,
     "path": "output/atac/de_plots/plots_de_scatac.h5ad"
   },
   "input": {
     "path": "testdata/atac/UVR-17-Q-ATAC.h5ad",
-    "size_bytes": 180953686
+    "size_bytes": 62600350
   },
   "motif_analysis": {
     "focus_motif": "CEBPA_1",
@@ -318,11 +318,11 @@
         "path": "figures/positive_tf_regulators_volcano.png"
       },
       {
-        "bytes": 744825,
+        "bytes": 1136054,
         "path": "figures/embedding_clusters.png"
       },
       {
-        "bytes": 818366,
+        "bytes": 1179365,
         "path": "figures/embedding_focus_motif.png"
       },
       {
@@ -390,7 +390,7 @@
         "path": "figures/motif_enrichment_scatter.png"
       },
       {
-        "bytes": 324249,
+        "bytes": 406949,
         "path": "figures/browser_track.png"
       }
     ],
@@ -481,6 +481,6 @@
     "reason": null,
     "status": "success"
   },
-  "runtime_seconds": 176.308,
+  "runtime_seconds": 261.742,
   "status": "success"
 }

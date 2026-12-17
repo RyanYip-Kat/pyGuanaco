@@ -147,9 +147,11 @@ def row_z_scores(
     ndarray
         Row-Z-scored matrix.
     """
+    if mat.ndim != 2 or mat.shape[1] <= 1:
+        return np.zeros_like(mat, dtype=np.float64)
     row_means = mat.mean(axis=1, keepdims=True)
     row_sds = mat.std(axis=1, ddof=1, keepdims=True)
-    row_sds[row_sds == 0] = 1.0
+    row_sds[(row_sds == 0) | ~np.isfinite(row_sds)] = 1.0
 
     z = (mat - row_means) / row_sds
 

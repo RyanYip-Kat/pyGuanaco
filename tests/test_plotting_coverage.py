@@ -1,5 +1,4 @@
 import gzip
-from pathlib import Path
 
 import anndata as ad
 import numpy as np
@@ -101,11 +100,16 @@ def test_plot_peak2gene_heatmap_accepts_links_dataframe():
     assert matrix.loc["chr1:100-200", "G1"] == pytest.approx(0.8)
 
 
-def test_plot_browser_track_delegates_to_plot_track(fragment_adata):
+def test_plot_browser_track_accepts_single_region(fragment_adata):
     figure = plot_browser_track(
         SingleCellView(fragment_adata),
         region="chr1:100-150",
         group_by="group",
+        plot_summary=("bulkTrack",),
+        sizes=(1,),
+        min_cells=1,
+        norm_method="nCells",
     )
     assert isinstance(figure, go.Figure)
-    assert figure.data[0].type == "heatmap"
+    assert figure.data
+    assert figure.data[0].type == "scatter"

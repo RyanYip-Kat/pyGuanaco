@@ -117,51 +117,6 @@ def plot_track(
     )
 
 
-def plot_browser_track(
-    view: SingleCellView | Any,
-    region: str | tuple[str, int, int] | None = None,
-    chrom: str | None = None,
-    start: int | None = None,
-    end: int | None = None,
-    *,
-    group_by: str = "Clusters",
-    upstream: int = 0,
-    downstream: int = 0,
-    gene_symbol: str | list[str] | None = None,
-    loops: Any = None,
-    pal: Any = None,
-    base_size: int = 8,
-    title: str = "",
-    **kwargs: Any,
-) -> go.Figure:
-    """Compatibility wrapper around :func:`plot_track` for browser-style tracks."""
-    del gene_symbol, loops, pal, base_size
-    if region is not None:
-        chrom_value, start_value, end_value = parse_locus(region)
-    else:
-        if chrom is None or start is None or end is None:
-            raise ValueError(
-                "Specify region or chrom/start/end for plot_browser_track"
-            )
-        chrom_value, start_value, end_value = str(chrom), int(start), int(end)
-        if start_value < 0 or end_value <= start_value:
-            raise ValueError("chrom/start/end must satisfy 0 <= start < end")
-    if upstream < 0 or downstream < 0:
-        raise ValueError("upstream and downstream must be non-negative")
-    locus = (
-        chrom_value,
-        max(0, int(start_value) - int(upstream)),
-        int(end_value) + int(downstream),
-    )
-    return plot_track(
-        view,
-        locus,
-        groupby=group_by,
-        title=title or f"ATAC accessibility at {chrom_value}:{locus[1]}-{locus[2]}",
-        **kwargs,
-    )
-
-
 def _static_track(
     view: SingleCellView,
     *,
@@ -784,3 +739,8 @@ def _row_from_y_ref(y_ref: str) -> int:
 
 def _set_axis_title(figure: go.Figure, axis_ref: str, title: str) -> None:
     figure.layout[_layout_axis_key(axis_ref)].update(title=title)
+
+
+# The browser implementation lives in a focused module while retaining the
+# historical import path through ``pyguanaco.plots.track``.
+from .browser import plot_browser_track  # noqa: F401

@@ -6,6 +6,7 @@ from ._core import (
     ValidationError,
     extract_peak_sequences,
 )
+from ._fragments import ensure_fragment_index
 from .deviations import (
     add_bgd_peaks,
     add_deviations_matrix,
@@ -15,16 +16,16 @@ from .deviations import (
 )
 from .footprints import (
     PositionWeightMatrix,
-    addFootprints,
     add_footprints,
+    addFootprints,
     build_motif_match_matrix,
     compute_group_motif_accessibility,
-    getFootprints,
     get_footprints,
     get_jaspar_motifs,
+    getFootprints,
     normalize_footprints,
-    plotFootprints,
     plot_footprints,
+    plotFootprints,
 )
 from .genes import (
     annotate_peak_genes,
@@ -83,9 +84,10 @@ __all__ = [
     "compute_motif_deviations",
     "correlate_matrices",
     "enrich_motifs",
+    "ensure_fragment_index",
     "extract_peak_sequences",
-    "get_co_accessibility",
     "getFootprints",
+    "get_co_accessibility",
     "get_footprints",
     "get_gene_annotation",
     "get_group_se",

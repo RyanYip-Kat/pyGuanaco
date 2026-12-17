@@ -10,7 +10,7 @@ import plotly.graph_objects as go
 from scipy.ndimage import uniform_filter1d
 
 from ..data import SingleCellView
-from ..footprinting._fragments import iter_fragment_chunks
+from ..footprinting._fragments import iter_fragment_chunks, iter_fragment_regions
 from ..palettes import get_discrete_colors
 from .style import apply_plotly_theme
 
@@ -25,11 +25,11 @@ def plot_fragment_sizes(
     **kwargs: Any,
 ) -> Any:
     """Plot fragment-size distributions from 10x fragments."""
-    source, obs, fragments = _fragment_context(view)
+    _, obs, fragments = _fragment_context(view)
     if max_size < 1:
         raise ValueError("max_size must be positive")
     group_column = _resolve_group_column(obs, group_by)
-    groups, group_values, group_lookup = _group_lookup(obs, group_column)
+    groups, _, group_lookup = _group_lookup(obs, group_column)
     heights = np.zeros((len(groups), int(max_size)), dtype=np.float64)
 
     selected_barcodes = set(group_lookup)
@@ -133,10 +133,20 @@ def plot_tss_enrichment(
     profile = np.zeros((len(groups), window), dtype=np.float64)
 
     selected_barcodes = set(group_lookup)
-    for chunk in iter_fragment_chunks(
+    tss_regions = [
+        (
+            chrom,
+            max(0, int(position) - int(flank) - 1),
+            int(position) + int(flank) + 1,
+        )
+        for chrom, positions in tss_by_chrom.items()
+        for position in positions
+    ]
+    for chunk in iter_fragment_regions(
         fragments,
+        regions=tss_regions,
         barcodes=selected_barcodes,
-        chroms=set(tss_by_chrom),
+        build_if_missing=True,
     ):
         group_indices = np.fromiter(
             (

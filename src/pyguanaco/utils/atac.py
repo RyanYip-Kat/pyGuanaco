@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
+from .sparse import row_z_scores
+
 
 class AtacDataError(ValueError):
     """Raised when an AnnData object does not satisfy a scATAC contract."""
@@ -70,7 +72,7 @@ def resolve_atac_matrix(
         matrix = adata.X
         feature_names = adata.var_names.copy()
     else:
-        available = ["X", "PeakMatrix", *[str(key) for key in adata.layers.keys()]]
+        available = ["X", "PeakMatrix", *[str(key) for key in adata.layers]]
         if any(
             str(key).lower().startswith(("motifmatrix", "deviationsmatrix"))
             for key in adata.obsm
@@ -203,11 +205,7 @@ def resolve_reduced_dims(
             )
 
     if scale_dims:
-        matrix = matrix.copy()
-        matrix -= matrix.mean(axis=0, keepdims=True)
-        sd = matrix.std(axis=0, ddof=1, keepdims=True)
-        sd[sd == 0] = 1.0
-        matrix /= sd
+        matrix = row_z_scores(matrix)
     return matrix
 
 

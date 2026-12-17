@@ -13,7 +13,11 @@ from .differential import (
     plot_var_deviations,
 )
 from .dot import plot_dot
-from .embedding import plot_embedding
+from .embedding import (
+    plot_embedding,
+    plot_embedding_comparison,
+    plot_embedding_features,
+)
 from .export import plot_pdf
 from .matrix import plot_matrix
 from .regulatory import plot_peak2gene_heatmap, plot_tf_regulators
@@ -35,6 +39,8 @@ __all__ = [
     "plot_browser_track",
     "plot_dot",
     "plot_embedding",
+    "plot_embedding_comparison",
+    "plot_embedding_features",
     "plot_enrich_heatmap",
     "plot_enrichment_scatter",
     "plot_fragment_sizes",

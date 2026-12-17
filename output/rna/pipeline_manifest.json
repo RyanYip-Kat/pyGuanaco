@@ -118,7 +118,7 @@
     ]
   },
   "pipeline": "pipeline_rna.py",
-  "runtime_seconds": 35.557,
+  "runtime_seconds": 39.766,
   "statistics": {
     "kruskal_wallis_pvalue": 0.0,
     "kruskal_wallis_statistic": 11990.341461891356,

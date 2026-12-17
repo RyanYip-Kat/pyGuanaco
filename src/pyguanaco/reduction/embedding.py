@@ -10,8 +10,8 @@ import numpy as np
 
 from ..utils.atac import (
     AtacDataError,
-    resolve_reduced_dims,
     require_atac_anndata,
+    resolve_reduced_dims,
 )
 
 
@@ -61,6 +61,14 @@ def add_umap(
         ) from error
 
     effective_neighbors = min(int(n_neighbors), n_cells - 1)
+    reduced_params = adata.uns.get(f"{reduced_dims}_params", {})
+    if not isinstance(reduced_params, dict):
+        reduced_params = {}
+    resolved_scale_dims = (
+        bool(reduced_params.get("scaleDims", False))
+        if scale_dims is None
+        else bool(scale_dims)
+    )
     model_kwargs = dict(kwargs)
     if (
         "compatibility_layout" in inspect.signature(umap.UMAP).parameters
@@ -91,9 +99,17 @@ def add_umap(
     adata.obsm[emb_key] = np.asarray(embedding, dtype=np.float32)
     adata.uns[f"{name}_params"] = {
         "reducedDims": str(reduced_dims),
-        "nNeighbors": int(effective_neighbors),
+        "nNeighbors": int(n_neighbors),
+        "effectiveNeighbors": int(effective_neighbors),
         "minDist": float(min_dist),
         "metric": str(metric),
+        "dimsToUse": (
+            [int(dimension) for dimension in dims_to_use]
+            if dims_to_use is not None
+            else []
+        ),
+        "scaleDims": resolved_scale_dims,
+        "corCutOff": float(cor_cutoff) if cor_cutoff is not None else None,
         "seed": int(seed),
     }
     if verbose:

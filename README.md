@@ -31,12 +31,27 @@
 | `pyguanaco.stats` | 非参数检验、OLS、混合效应、伪批量比较 | `StatResult`、JSON |
 | `pyguanaco.de` | RNA/ATAC peak/motif 差异分析 | marker 表、统计 assay |
 | `pyguanaco.matrices` | GeneScore、MAGIC 插补、TileMatrix | `obsm` / `obsp` |
+| `pyguanaco.integration` | scATAC–scRNA CCA 对齐、锚点转移与伪表达谱 | `obsm["GeneIntegrationMatrix"]`、`obs` 预测标签 |
 | `pyguanaco.footprinting` | motif 扫描、deviation、富集、footprint、peak→gene、Positive TF | `varm` / `obsm` / `uns` |
 | `pyguanaco.reduction` | IterativeLSI、Harmony、UMAP、t-SNE | `obsm` |
 | `pyguanaco.clustering` | 图聚类、marker 检测 | `obs`、marker 表 |
 | `pyguanaco.trajectory` | 轨迹、pseudotime、轨迹热图 | `uns` / `obs`、Plotly 图 |
 | `pyguanaco.io` | 10x ATAC 读取、验证、H5AD 转换 | AnnData / H5AD |
 | `pyguanaco.compose` | 拼图、报告、统计审计 | Plotly 图、HTML、JSON |
+
+## API 增加与修复汇总
+
+| 范围 | API / 脚本 | 状态 | 主要改动 |
+|---|---|---|---|
+| 片段索引与性能 | `ensure_fragment_index`、`open_fragment_index`、`FragmentIndex.fetch`、`iter_fragment_regions`、`genome_kmer_counts_cached` | 新增/修复 | 纯 Python BGZF/Tabix 区域查询、多区域 `tabix -R` C 后端、多线程、自动建索引、k-mer 磁盘缓存 |
+| ArchR 降维 | `add_iterative_lsi`、`add_umap`、`add_tsne` | 修复/对齐 | TF-IDF、25,000 特征、2 次迭代、离群投影、KNN metacell、row-wise `scaleDims`、深度过滤、ArchR UMAP 默认参数 |
+| scATAC 表达矩阵与插补 | `add_gene_score_matrix`、`add_impute_weights`、`get_impute_weights`、`impute_matrix`、`impute_gene_scores` | 新增/修复 | `GeneScoreMatrix`、`MAGIC_weights`、raw/imputed embedding 对比 |
+| scATAC–scRNA 整合 | `add_gene_integration_matrix`、`get_gene_integration_matrix` | 新增 | 纯 Python CCA、锚点映射、`GeneIntegrationMatrix` 与预测标签 |
+| 调控关联 | `add_co_accessibility`、`get_co_accessibility`、`add_peak2gene_links`、`get_peak2gene_links`、`get_group_se`、`correlate_matrices`、`identify_positive_tf_regulators` | 新增/修复 | ArchR 风格 metacell、group-sum 深度归一化、T 检验/BH FDR、方差分位、Positive TF 火山图标注 |
+| Motif/footprint | `add_motif_annotations`、`add_bgd_peaks`、`add_deviations_matrix`、`add_footprints`、`normalize_footprints`、`plot_footprints` | 新增/修复 | Tn5 6-mer bias、`Subtract`/`Divide` 校正、区域化 fragment 读取 |
+| 差异分析与绘图 | `get_marker_features`、`get_marker_genes`、`plot_marker_heatmap`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_peak2gene_heatmap`、`plot_tf_regulators` | 修复/融合 | ArchPy 依赖移除，配色与主题统一为 pyGuanaco 风格，`n_top` 每组独立排序 |
+| Browser track | `plot_browser_track`、`plot_track` | 修复/增强 | bulk/sc/feature/loop/gene 多轨，Tabix 区域读取，CoA/P2G loops 自动联动 |
+| Pipeline 与测试脚本 | `process_10x_atac.py`、`pipeline_atac.py`、`plots_de_scatac.py`、`co2p2g_atac.py` | 新增/更新 | 统一 scATAC 流程、`X_lsi`/`X_umap` 的 `--force` 重算、移除 `PipelineLSI`/`X_pipeline_umap` |
 
 > 下述配图来自仓库真实测试数据在当前流程下的运行结果；可复现的原始产物位于
 > `output/`，文档使用的稳定快照位于
@@ -113,6 +128,7 @@ embedding = plot_embedding(view, "CD3D", selection=selection)
 | Motif deviation | `obsm["MotifMatrix_z"]`、`obsm["MotifMatrix_deviations"]` | cells × motifs；名称在 `uns["MotifMatrix_names"]` |
 | GeneScore | `obsm["GeneScoreMatrix"]` | cells × genes，推荐稀疏 CSR |
 | MAGIC 插补 | `obsp["MAGIC_weights"]`、`obsm["GeneScoreMatrix_imputed"]` | 转移矩阵和插补矩阵分离保存，不覆盖 `X` |
+| 跨平台整合 | `obsm["GeneIntegrationMatrix"]`、`obs["predictedGroup"]` | scRNA 锚点转移得到的 cells × genes 伪表达谱及预测标签 |
 | 降维 | `obsm["IterativeLSI"]`、`X_lsi`、`X_umap`、`X_tsne` | cells × dimensions |
 | 聚类 | `obs["Clusters"]` 等分类列 | 用于分组均值、统计和可视化 |
 | 基因注释 | `uns["gene_annotation"]` | 含 `gene_name/chrom/start/end/strand/tss` |
@@ -141,13 +157,39 @@ comparisons = pairwise_tests(values, groups, correction="holm")
 ## 基因组轨道
 
 ```python
-from pyguanaco import plot_track
+from pyguanaco import plot_browser_track, plot_track
 
+# ArchR plotBrowserTrack 风格的 bulk/sc/feature/loop/gene 多轨图
+browser = plot_browser_track(
+    atac_adata,
+    region="chr19:33252533-33352533",
+    group_by="Clusters",
+    plot_summary=("bulkTrack", "featureTrack", "geneTrack"),
+    tile_size=250,
+    min_cells=25,
+)
+
+# 兼容保留的静态峰热图；mode="interactive" 返回 IGV 包装器
 static_fig = plot_track(view, "chr1:100000-200000", groupby="agg")
 ```
 
-默认使用纯 Plotly 静态模式，并自动在可用时添加基因结构与 motif 轨道。
-显式交互式模式返回 `IgvComponentWrapper`，不会创建 Dash 应用：
+`plot_browser_track` 是纯 Plotly 实现：bulk 和 single-cell 轨道从 10x
+`fragments.tsv.gz` 按基因组区域查询并分箱，`featureTrack` 接收 peak/interval，`loopTrack`
+读取 co-accessibility，`geneTrack` 绘制 gene body、exon 与链方向箭头。指定
+`gene_symbol` 与 `use_matrix` 时，会按 TSS 自动定位区域并在右侧附加预测表达
+分布面板。多 `gene_symbol` 返回 `{symbol: Figure}`。
+
+如果 fragments 旁存在 BGZF/Tabix 索引（`fragments.tsv.gz.tbi`），browser track
+只读取视口区域；没有索引时会尝试用 `tabix`/`pysam` 构建一次，无法建立索引时
+回退到流式完整扫描。也可提前执行：
+
+```python
+from pyguanaco import ensure_fragment_index
+
+index_path = ensure_fragment_index("fragments.tsv.gz")
+```
+
+显式交互式 `plot_track` 模式返回 `IgvComponentWrapper`，不会创建 Dash 应用：
 
 ```python
 wrapper = plot_track(
@@ -161,8 +203,10 @@ component = wrapper.component
 
 ![CEBPA 位点的 ATAC 可及性、motif 位点和 GTF 基因结构轨道](docs/assets/atac-track.png)
 
-*图 2：`plot_browser_track(..., region="chr19:33252533-33352533", group_by="Clusters")`
-的静态轨道。上层为 cluster 级峰可及性 z-score，中层为 motif 位点，下层为 GTF 基因模型。*
+*图 2：`plot_track(..., locus="chr19:33252533-33352533", groupby="Clusters")`
+生成的静态峰热图轨道快照。上层为 cluster 级峰可及性 z-score，中层为 motif
+位点，下层为 GTF 基因模型；`plot_browser_track()` 则以 bulk/sc coverage、
+feature、loop 和 gene 轨道组合呈现同一类区域。*
 
 `plot_track` / `plot_browser_track` 的关键参数：
 
@@ -170,9 +214,12 @@ component = wrapper.component
 |---|---|
 | `locus` / `region` | `"chr1:100000-200000"` 或 `(chrom, start, end)` |
 | `groupby` / `group_by` | 聚合成 cluster 均值的分组列 |
-| `mode` | `"static"` 返回 Plotly 图，`"interactive"` 返回 IGV 包装器 |
-| `scale_by` | `"peak"`、`"group"` 或 `"none"` |
-| `cmap` | 峰热图色图，默认 `pyguanaco_zscore` |
+| `plot_summary` | `bulkTrack`、`scTrack`、`featureTrack`、`loopTrack`、`geneTrack` |
+| `tile_size` / `max_cells` / `min_cells` | fragments 分箱尺度与每组建库抽样 |
+| `norm_method` | `ReadsInTSS`、`ReadsInPromoter`、`NFrags`、`nCells`、`none` |
+| `features` / `loops` / `highlight` | 显式 interval、染色质环及高亮区域 |
+| `loops="co_accessibility"` / `"peak2gene"` / `"both"` | 自动联动过滤后的 Co-accessibility 与 Peak2Gene loops |
+| `gene_symbol` + `use_matrix` | 按 TSS 扩展区域并附加 GeneScore/GIM 分组分布 |
 
 仓库内的 `testdata/pbmc3k_refdata.h5ad` 是 RNA-only 数据，因此真实数据只验证
 `has_genome_track() == False`；ATAC 与基因结构行为由独立合成夹具验证。
@@ -273,6 +320,94 @@ add_peak2gene_links(
 )
 ```
 
+Co-accessibility 与 peak-to-gene linkage 默认遵循 ArchR 的 KNN metacell 流程：
+先按 LSI 维度筛选和 row-wise scaling 构建低重叠 metacell，再对 group-sum
+矩阵按 metacell 深度归一化到 `10000` 并做 `log2(x + 1)`。Peak2GeneLinkage
+默认使用 `GeneIntegrationMatrix` 和 `X_lsi`，并保存 `VarQATAC` / `VarQRNA`
+用于 ArchR 风格过滤。
+
+```python
+from pyguanaco import (
+    add_co_accessibility,
+    add_peak2gene_links,
+    get_co_accessibility,
+    get_peak2gene_links,
+    plot_browser_track,
+)
+
+add_co_accessibility(
+    atac_adata,
+    reduced_dims="X_lsi",
+    k=100,
+    knn_iteration=500,
+    overlap_cutoff=0.8,
+    max_dist=100_000,
+)
+co_loops = get_co_accessibility(atac_adata, cor_cutoff=0.5)
+
+add_peak2gene_links(
+    atac_adata,
+    use_matrix="GeneIntegrationMatrix",
+    reduced_dims="X_lsi",
+    max_dist=250_000,
+)
+p2g_loops = get_peak2gene_links(
+    atac_adata,
+    cor_cutoff=0.45,
+    fdr_cutoff=1e-4,
+    var_cutoff_atac=0.25,
+    var_cutoff_rna=0.25,
+)
+```
+
+`plot_browser_track()` 默认自动读取过滤后的 co-accessibility loops；也可以通过
+`loops="peak2gene"` 或 `loops="both"` 绘制 peak-to-gene linkage，或同时显示
+两类调控环。多组 loops 会分成独立子轨道，配色和全局数值范围与 ArchR
+`plotBrowserTrack` 风格一致。
+
+独立测试脚本 [`co2p2g_atac.py`](co2p2g_atac.py) 默认读取
+`output/atac/pipeline/pipeline_atac.h5ad`，结果写入 `output/atac/co2p2g/`：
+
+```bash
+.venv/bin/python co2p2g_atac.py \
+  --output-dir output/atac/co2p2g \
+  --figure-format html \
+  --force
+```
+
+脚本输出过滤后的 `co_accessibility.csv`、`peak2gene_links.csv`、更新 H5AD、
+`co2p2g_manifest.json`，以及 co-accessibility、peak-to-gene 和联合 browser
+track 图与 peak-to-gene heatmap。
+
+![Co-accessibility 与 peak-to-gene browser tracks](docs/assets/atac-co2p2g-combined.png)
+
+*图：`plotBrowserTrack` 在同一基因位点联动显示 bulk coverage、peaks、
+Co-accessibility loops、Peak2Gene loops 和 GTF 基因模型。Co-accessibility 与
+Peak2GeneLinkage 分别在独立 loop 子轨道绘制，使用 ArchR 风格全局配色。*
+
+真实数据运行汇总（5,159 cells × 67,315 peaks，30 维 `X_lsi`）：
+
+| 指标 | 结果 |
+|---|---:|
+| LSI 特征数 | 25,000 |
+| KNN metacells | 484 |
+| Co-accessibility 总候选峰对 | 412,975 |
+| Co-accessibility loops（`cor >= 0.5`） | 46,753 |
+| Peak2Gene 总候选对 | 407,844 |
+| Peak2Gene links（`cor >= 0.45`、`FDR <= 1e-4`、`VarQ > 0.25`） | 11,580 |
+| 自动展示位点 | `chr12:110679949-110938880` |
+| 最高分 P2G link | `HVCN1`（`cor ≈ 0.962`） |
+
+数值结果见
+[`co_accessibility.csv`](output/atac/co2p2g/co_accessibility.csv)、
+[`peak2gene_links.csv`](output/atac/co2p2g/peak2gene_links.csv) 和
+[`co2p2g_manifest.json`](output/atac/co2p2g/co2p2g_manifest.json)。
+
+![Peak-to-gene linkage heatmap](docs/assets/atac-peak2gene-heatmap.png)
+
+*图：过滤后的 peak-to-gene links 相关性热图；用于检查位点-基因连接的强度
+分布和显著 link 汇总。*
+
 ### GeneScoreMatrix、MAGIC 与 peak→gene 注释
 
 `pyguanaco.matrices` 完全基于 AnnData 构造和保存结果：
@@ -322,6 +457,53 @@ add_tile_matrix(
     chrom_lengths=chrom_sizes,
     fragments_path="fragments.tsv.gz",
     tile_size=500,
+)
+```
+
+### scATAC–scRNA 跨平台整合
+
+整合完全在 Python/AnnData 内完成，不调用 Seurat、ArchR、ArchPy 或 Arrow：
+
+```python
+from pyguanaco import add_gene_integration_matrix
+
+add_gene_integration_matrix(
+    atac_adata,
+    rna_adata,
+    use_matrix="GeneScoreMatrix",
+    group_rna="agg",
+    n_genes=2_000,
+    use_imputation=True,
+    reduced_dims="X_lsi",
+    name_group="predictedGroup",
+)
+```
+
+RNA 使用 `layers["counts"]` 做 CP10k + `log1p`（不会误用已经缩放的 `X`），
+在 RNA/ATAC 交集上选择高变基因，分别标准化 ATAC GeneScore 与 RNA 后执行
+CCA。互近邻锚点经邻域一致性过滤后，按权重转移 RNA 细胞名、细胞类型与表达
+谱。输出支持 `group_list` 约束匹配，并按交集基因顺序保存：
+
+| 字段 | 内容 |
+|---|---|
+| `obsm["GeneIntegrationMatrix"]` | 稀疏 cells × genes 伪表达谱，行和归一化到 10,000 |
+| `uns["GeneIntegrationMatrix_names"]` | 与矩阵列对齐的基因名 |
+| `uns["GeneIntegrationMatrix_params"]` | CCA、HVG、MAGIC、block 与随机种子参数 |
+| `obs["predictedCell"]` | 权重最高的 scRNA 参考细胞 |
+| `obs["predictedGroup"]` / `obs["predictedScore"]` | 加权细胞类型与置信度 |
+
+预测表达可直接与 GeneScoreMatrix 在嵌入图上做 raw/imputed 对比：
+
+```python
+from pyguanaco import plot_embedding_comparison
+
+comparison = plot_embedding_comparison(
+    atac_adata,
+    features=["CD3D", "MS4A1", "CD14", "NKG7"],
+    matrices=("GeneScoreMatrix", "GeneIntegrationMatrix"),
+    embedding="X_umap",
+    impute_weights="MAGIC",
+    compare_imputed=True,
 )
 ```
 
@@ -392,8 +574,8 @@ plot_tf_regulators(atac_adata, x="neg_log10_padj").show()
 | NFKB1 | NFKB1_2 | NFKB1 | 0.2083 | 3.51e-03 | 0.794 | NO |
 | EBF1 | EBF1_2 | EBF1 | 0.1868 | 1.68e-02 | 1.084 | NO |
 
-`plots_de_scatac.py` 会自动构建或复用 `GeneScoreMatrix`，运行 Positive
-TF-Regulator 分析，并输出 `positive_tf_regulators.csv`、
+`pipeline_atac.py`（兼容入口为 `plots_de_scatac.py`）会自动构建或复用
+`GeneScoreMatrix`，运行 Positive TF-Regulator 分析，并输出 `positive_tf_regulators.csv`、
 `figures/positive_tf_regulators.png` 和
 `figures/positive_tf_regulators_volcano.png`。peak marker 热图中的标签使用
 `peak (gene)` 格式，例如 `chr9:107487151-107490633 (KLF4)`；底层特征名和
@@ -509,6 +691,7 @@ Holm 校正后的两两比较。*
 | 分析目的 | 推荐 API | 主要参数 | 输出 |
 |---|---|---|---|
 | 连续表达/活性嵌入图 | `plot_embedding` | `color`、`cmap`、`selection` | Plotly scatter |
+| 多 marker / 插补对比嵌入图 | `plot_embedding_features` / `plot_embedding_comparison` | `features`、`matrix`、`impute_weights` | raw/imputed 或 GIM 对比面板 |
 | 多基因 dot plot | `plot_dot` | `groupby`、`dot_scale`、`color_clip` | 颜色 + 面积编码 |
 | group × feature 矩阵 | `plot_matrix` | `scale_by`、`cmap` | 热图 |
 | 分组分布比较 | `plot_violin` | `stats_mode`、`correction`、`facet_by` | 小提琴 + 统计括号 |
@@ -517,7 +700,8 @@ Holm 校正后的两两比较。*
 | AnnData 直接 marker 热图 | `plot_marker_heatmap` | `features`、`feature_labels` | 组均热图 |
 | motif/peak 富集 | `plot_motif_enrich_heatmap` | `cut_off`、`label_rows` | motif log10 FDR 热图 |
 | Positive TF | `plot_tf_regulators` | `x`、`label_positive` | 散点/火山图 |
-| 基因组轨道 | `plot_track` / `plot_browser_track` | `locus`、`groupby`、`mode` | 峰热图 + motif + 基因 |
+| 基因组轨道 | `plot_track` / `plot_browser_track` | `locus`/`region`、`plot_summary`、`mode` | 静态峰热图或 bulk/sc/feature/loop/gene 多轨图 |
+| scATAC–scRNA 整合 | `add_gene_integration_matrix` | `group_rna`、`group_list`、`n_genes` | GIM 伪表达谱与预测标签 |
 
 `pyguanaco.plotting` 仍可导入，但只作为 `pyguanaco.plots` 的兼容重导出层，
 不依赖 ArchPy、ArchRProject 或 Arrow。
@@ -526,7 +710,10 @@ Holm 校正后的两两比较。*
 
 Motif footprinting 直接从 `adata.uns["fragments_path"]` 读取 10x
 `fragments.tsv.gz`，按细胞组统计 motif 两侧的 Tn5 插入，并用组特异的 6-mer
-observed/expected 频率建模 Tn5 序列偏好。fragments 按块读取，不会整体载入内存：
+observed/expected 频率建模 Tn5 序列偏好。实现会优先复用 BGZF/Tabix 区域索引，
+motif 窗口查询使用 htslib/`tabix -R` C 后端和多线程，bias 样本通过随机基因组
+窗口抽取，genome k-mer 计数持久化缓存到 `$PYGUANACO_CACHE_DIR`（默认
+`~/.cache/pyguanaco`）。无索引时自动回退当前流式扫描：
 
 ```python
 from pyguanaco.footprinting import (
@@ -543,6 +730,8 @@ add_footprints(
     bin_size=1,
     normalization="Subtract",
     flank_norm=50,
+    use_index=True,
+    threads=4,
 )
 
 footprints = get_footprints(atac_adata, motifs=["GATA1", "CEBPA"])
@@ -634,7 +823,11 @@ plot_track(view, "chr19:33290000-33310000", groupby="Clusters")
 
 `pyguanaco.reduction`、`pyguanaco.clustering` 和
 `pyguanaco.trajectory` 全部以 AnnData 为输入和输出，不再使用 `ArchRProject`
-或 Arrow 文件。这些接口独立于 scRNA 路径：
+或 Arrow 文件。`add_iterative_lsi()` 在纯 Python 中复刻 ArchR `addIterativeLSI`
+的核心流程：TF-IDF method 2、25,000 个特征、2 次迭代、离群细胞过滤与投影、
+深度相关维度过滤、row-wise `scaleDims` 和纯 Python SNN/Louvain 迭代聚类。
+`add_umap()` 默认参数与 ArchR `addUMAP` 对齐（40 邻域、`min_dist=0.4`、
+cosine 距离）。这些接口独立于 scRNA 路径：
 
 ```python
 from pyguanaco.clustering import add_clusters, get_marker_features, get_marker_genes
@@ -683,7 +876,7 @@ trajectory = get_trajectory(
 
 ![CEBPA motif 沿 PipelineTrajectory 的单细胞 pseudotime 轨迹](docs/assets/atac-trajectory-embedding.png)
 
-*图 11：`plot_trajectory()` 在 `X_pipeline_umap` 上绘制轨迹曲线，并按
+*图 11：`plot_trajectory()` 在 `X_umap` 上绘制轨迹曲线，并按
 `MotifMatrix:CEBPA_1` 着色；右侧显示 motif 随 pseudotime 的平滑趋势。*
 
 ![轨迹相关 motif 的 pseudotime 热图](docs/assets/atac-trajectory-heatmap.png)
@@ -701,8 +894,14 @@ trajectory = get_trajectory(
 
 ## 完整 ATAC 流水线
 
-[`pipeline_atac.py`](pipeline_atac.py) 在转换后的 10x ATAC H5AD 上执行完整分析：
+[`pipeline_atac.py`](pipeline_atac.py) 现在是统一的 scATAC 分析入口，在转换后的
+10x ATAC H5AD 上执行完整分析：
 
+- scATAC–scRNA CCA 融合与 `GeneIntegrationMatrix` 伪表达谱
+- MAGIC `ImputeWeights`，以及 `GeneScoreMatrix`/`GeneIntegrationMatrix`
+  的 raw/imputed UMAP 对比
+- PeakMatrix、GeneScoreMatrix、MotifMatrix 差异分析与 Positive TF-Regulator
+- ArchR 风格 `plotBrowserTrack`：bulk、feature、loop、gene 多轨布局
 - IterativeLSI、UMAP 与图聚类
 - 每个 pipeline cluster 的 peak marker 检测与 marker dot plot
 - 监督轨迹、motif 轨迹热图和单细胞 pseudotime
@@ -712,17 +911,19 @@ trajectory = get_trajectory(
 - chromVAR 风格单细胞 motif deviation
 - 每个 cluster 的 marker peak motif 超几何富集
 - Motif footprinting、Tn5 6-mer bias 建模与 `Subtract`/`Divide` 校正
-- t-SNE 聚类/QC/motif 活性图、motif 点图、矩阵图、小提琴图
-- CEBPA 或其他基因位点的 peak + motif + GTF 轨道图
-- PNG 报告与完整 manifest（也可通过 `write_report(..., "report.html")` 输出 HTML）
+- 聚类/QC/motif 活性图、motif 点图、矩阵图、小提琴图及差异 marker 热图
+- CEBPA 或其他基因位点的静态轨道图和 browser track
+- `report.html`、处理后的 `pipeline_atac.h5ad` 和统一 manifest
 
-`process_10x_atac.py` 中的 `X_lsi` 是直接导入的 Cell Ranger ATAC LSA 结果；
-`pipeline_atac.py` 中的 `PipelineLSI` 则是在 AnnData peak matrix 上重新计算的
-TF-IDF/SVD，不复用 Cell Ranger 的 `X_lsi`。pipeline 会在深度相关维度过滤后，
-基于多维 `PipelineLSI` 计算 `X_pipeline_umap`，并用于聚类图、marker 展示、
-trajectory 和轨迹热图。
+`process_10x_atac.py` 导入的 `X_lsi` 是 Cell Ranger ATAC LSA 结果。
+`pipeline_atac.py` 会在 `X_lsi` 或 `X_umap` 缺失时使用 ArchR 对齐的 pyGuanaco
+实现重新计算；传入 `--force` 时会强制重算并覆盖已有 `X_lsi` 和 `X_umap`。
+聚类、marker 展示、trajectory 和轨迹热图统一使用 `X_lsi` / `X_umap`。
+旧版 `PipelineLSI` 与 `X_pipeline_umap` 已移除，读取旧 H5AD 时会自动清理这些
+废弃字段。
 
-默认输入为 `testdata/atac/UVR-17-Q-ATAC.h5ad`，默认输出到 `output/atac/`：
+默认输入为 `testdata/atac/UVR-17-Q-ATAC.h5ad`，scRNA 默认读取
+`testdata/pbmc3k_refdata.h5ad`，默认输出到 `output/atac/pipeline/`：
 
 ```bash
 .venv/bin/python pipeline_atac.py
@@ -733,44 +934,63 @@ trajectory 和轨迹热图。
 ```bash
 .venv/bin/python pipeline_atac.py \
   --input testdata/atac/UVR-17-Q-ATAC.h5ad \
-  --output-dir output/atac \
+  --rna-input testdata/pbmc3k_refdata.h5ad \
+  --rna-groupby agg \
+  --output-dir output/atac/pipeline \
   --groupby Clusters \
-  --embedding-key X_tsne \
+  --embedding-key X_umap \
+  --force \
   --motif-set cisbp \
   --motifs GATA1 CEBPA SPI1 PAX5 IRF4 STAT1 NFKB1 EBF1 \
   --n-background 20 \
   --top-n-motifs 8 \
+  --top-n-markers 10 \
+  --integration-n-genes 2000 \
+  --integration-markers CD3D MS4A1 CD14 NKG7 \
   --gene CEBPA \
   --footprint-flank 250 \
   --footprint-bin-size 1 \
   --footprint-kmer-length 6 \
   --footprint-min-cells 25 \
-  --footprint-normalization Subtract
+  --footprint-normalization Subtract \
+  --figure-format png
 ```
 
 如果 H5AD 没有 `uns["fragments_path"]`，或者需要暂时跳过片段扫描，可以传入
-`--skip-footprints`；其余分析仍会正常完成。
+`--skip-footprints`；不提供 RNA 时可加 `--skip-integration`。无头环境无法使用
+Kaleido 静态导出时，可传 `--figure-format html` 保存交互式 Plotly 图。
 
 输出结构：
 
 ```text
-output/atac/
+output/atac/pipeline/
 ├── figures/
 │   ├── embedding_clusters.png
 │   ├── embedding_qc.png
 │   ├── embedding_motif.png
+│   ├── embedding_imputation_CD3D.png
 │   ├── motif_dotplot.png
 │   ├── motif_matrix.png
 │   ├── motif_violin.png
 │   ├── track_locus.png
+│   ├── browser_track.png
 │   ├── overview_combined.png
 │   ├── pipeline_reduction_clusters.png
 │   ├── peak_marker_dotplot.png
+│   ├── peak_marker_heatmap.png
+│   ├── genescore_marker_heatmap.png
+│   ├── motif_marker_heatmap.png
+│   ├── positive_tf_regulators.png
 │   ├── trajectory_embedding.png
 │   ├── trajectory_heatmap.png
 │   └── motif_footprints.png
-├── report.png
+├── pipeline_atac.h5ad
+├── report.html
 ├── pipeline_manifest.json
+├── peak_de_markers.csv
+├── genescore_de_markers.csv
+├── motif_de_markers.csv
+├── positive_tf_regulators.csv
 ├── cluster_summary.csv
 ├── cluster_qc_summary.csv
 ├── top_variable_motifs.csv
@@ -791,18 +1011,20 @@ output/atac/
 
 ## scATAC 差异分析与 Positive TF-Regulator
 
-[`plots_de_scatac.py`](plots_de_scatac.py) 用于在已含 peak、motif deviation 和
-cluster 的 scATAC H5AD 上系统检查差异分析与绘图 API：
+差异分析、Positive TF-Regulator 与相关绘图已经合并进
+[`pipeline_atac.py`](pipeline_atac.py)。[`plots_de_scatac.py`](plots_de_scatac.py)
+保留为兼容入口，只把历史参数转调给统一流水线，不再维护第二套实现：
 
 ```bash
-.venv/bin/python plots_de_scatac.py \
+.venv/bin/python pipeline_atac.py \
   --input testdata/atac/UVR-17-Q-ATAC.h5ad \
-  --output-dir output/atac/de_plots \
+  --rna-input testdata/pbmc3k_refdata.h5ad \
+  --output-dir output/atac/pipeline \
   --groupby Clusters \
   --embedding-key X_umap
 ```
 
-脚本会：
+统一流程会：
 
 1. 计算 PeakMatrix、GeneScoreMatrix 和 MotifMatrix 分组差异；
 2. 为 peak 差异表增加 `gene` 列，并以 `peak (gene)` 作为热图行标签；
@@ -811,6 +1033,9 @@ cluster 的 scATAC H5AD 上系统检查差异分析与绘图 API：
    TF–motif 相关性；
 5. 以 Bonferroni `padj`、`cor` 和 `max_delta` 分位数筛选 Positive TF；
 6. 输出图表、汇总表、manifest 和更新后的 H5AD（可指定 `--h5ad-output`）。
+
+此前独立脚本生成的历史结果仍保留在 `output/atac/de_plots/`；新运行默认写入
+`output/atac/pipeline/`。
 
 当前真实 ATAC 数据的差异分析结果：
 

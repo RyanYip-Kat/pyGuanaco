@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -11,12 +12,6 @@ import numpy as np
 import pandas as pd
 from scipy import sparse
 
-from ._fragments import (
-    genome_kmer_counts,
-    insertion_kmer_counts,
-    iter_fragment_chunks,
-    motif_position_kmer_table,
-)
 from ._core import (
     ValidationError,
     extract_peak_sequences,
@@ -24,12 +19,21 @@ from ._core import (
     require_anndata,
     resolve_genome_fasta,
 )
+from ._fragments import (
+    fasta_chrom_lengths,
+    genome_kmer_counts_cached,
+    insertion_kmer_counts,
+    iter_fragment_chunks,
+    iter_fragment_regions,
+    motif_position_kmer_table,
+    open_fragment_index,
+)
 from .motifs import (
     PWMatrix,
     _get_motif_names,
     _observed_levels,
-    get_peak_annotation,
     get_matches,
+    get_peak_annotation,
     get_positions,
     load_motif_database,
 )
@@ -179,6 +183,9 @@ def add_footprints(
     seed: int = 1,
     force: bool = False,
     verbose: bool = True,
+    use_index: bool = True,
+    cache_dir: str | Path | None = None,
+    threads: int | None = None,
 ) -> ad.AnnData:
     """Compute strand-aware motif footprint profiles with Tn5 bias correction.
 
@@ -268,12 +275,25 @@ def add_footprints(
     per_chunk_cap = 100
     fragment_rows = 0
     selected_barcodes = set(barcode_to_group)
-    selected_chroms = set(target_chroms)
-
-    for chunk in iter_fragment_chunks(
-        resolved_fragments,
-        barcodes=selected_barcodes,
-        chroms=selected_chroms,
+    resolved_threads = (
+        min(4, os.cpu_count() or 1)
+        if threads is None
+        else max(1, int(threads))
+    )
+    for chunk, collect_raw, collect_bias, chunk_bias_cap in (
+        _iter_footprint_fragment_chunks(
+            adata,
+            resolved_fragments=resolved_fragments,
+            fasta_path=fasta_path,
+            barcodes=selected_barcodes,
+            target_chroms=target_chroms,
+            chrom_centers=chrom_centers,
+            flank=int(flank),
+            use_index=bool(use_index),
+            max_bias_sites=max_bias_sites,
+            seed=int(seed),
+            threads=resolved_threads,
+        )
     ):
         fragment_rows += len(chunk)
         group_values = np.fromiter(
@@ -288,16 +308,19 @@ def add_footprints(
             counts = chrom_frame["count"].to_numpy(dtype=np.int64)
             local_groups = group_values[chrom_frame.index.to_numpy()]
 
-            _sample_bias_events(
-                bias_parts,
-                bias_counts,
-                chrom=chrom_name,
-                starts=starts,
-                ends=ends,
-                groups=local_groups,
-                max_bias_sites=max_bias_sites,
-                per_chunk_cap=per_chunk_cap,
-            )
+            if collect_bias:
+                _sample_bias_events(
+                    bias_parts,
+                    bias_counts,
+                    chrom=chrom_name,
+                    starts=starts,
+                    ends=ends,
+                    groups=local_groups,
+                    max_bias_sites=max_bias_sites,
+                    per_chunk_cap=chunk_bias_cap or per_chunk_cap,
+                )
+            if not collect_raw:
+                continue
 
             union_centers = chrom_centers.get(chrom_name)
             if union_centers is None:
@@ -345,14 +368,15 @@ def add_footprints(
                 bins = np.floor_divide(relative + flank, bin_size).astype(np.int64)
                 valid = (bins >= 0) & (bins < n_positions)
                 if valid.any():
-                    np.add.at(
-                        raw[motif_index],
-                        (
-                            hit_groups[insertion_indices][valid],
-                            bins[valid],
-                        ),
-                        hit_weights[insertion_indices][valid],
-                    )
+                    valid_groups = hit_groups[insertion_indices][valid]
+                    valid_bins = bins[valid]
+                    valid_weights = hit_weights[insertion_indices][valid]
+                    flat_indices = valid_groups * n_positions + valid_bins
+                    raw[motif_index] += np.bincount(
+                        flat_indices,
+                        weights=valid_weights,
+                        minlength=len(group_names) * n_positions,
+                    ).reshape(len(group_names), n_positions)
 
     if fragment_rows == 0:
         raise ValidationError(
@@ -365,10 +389,13 @@ def add_footprints(
         bias_positions = np.concatenate(bias_parts["position"])
         bias_orientations = np.concatenate(bias_parts["orientation"])
         bias_groups = np.concatenate(bias_parts["group"])
-        expected_counts = genome_kmer_counts(
-            fasta_path,
-            sorted(set(bias_chroms.tolist())),
-            int(kmer_length),
+        expected_counts = _expected_genome_kmer_counts(
+            adata,
+            name=name,
+            fasta_path=fasta_path,
+            chroms=sorted(set(bias_chroms.tolist())),
+            k=int(kmer_length),
+            cache_dir=cache_dir,
         )
         observed_counts = insertion_kmer_counts(
             fasta_path,
@@ -809,6 +836,133 @@ def _resolve_motif_sites(
     return selected, sites
 
 
+def _iter_footprint_fragment_chunks(
+    adata: ad.AnnData,
+    *,
+    resolved_fragments: Path,
+    fasta_path: Path,
+    barcodes: set[str],
+    target_chroms: list[str],
+    chrom_centers: Mapping[str, np.ndarray],
+    flank: int,
+    use_index: bool,
+    max_bias_sites: int,
+    seed: int,
+    threads: int,
+):
+    """Yield fragment chunks for footprint counting and Tn5 bias sampling."""
+    if use_index:
+        index = open_fragment_index(resolved_fragments, build_if_missing=True)
+        if index is not None:
+            motif_regions = [
+                (
+                    chrom,
+                    max(0, int(center) - int(flank)),
+                    int(center) + int(flank) + 1,
+                )
+                for chrom, centers in chrom_centers.items()
+                for center in centers.tolist()
+            ]
+            for chunk in iter_fragment_regions(
+                resolved_fragments,
+                motif_regions,
+                barcodes=barcodes,
+                chunk_size=250_000,
+                index=index,
+                threads=threads,
+            ):
+                yield chunk, True, False, 0
+            if max_bias_sites > 0:
+                bias_regions = _sample_indexed_bias_regions(
+                    index,
+                    fasta_path,
+                    seed=int(seed),
+                )
+                for chunk in iter_fragment_regions(
+                    resolved_fragments,
+                    bias_regions,
+                    barcodes=barcodes,
+                    chunk_size=250_000,
+                    index=index,
+                ):
+                    yield chunk, False, True, max_bias_sites
+            return
+
+    for chunk in iter_fragment_chunks(
+        resolved_fragments,
+        barcodes=barcodes,
+        chroms=set(target_chroms),
+    ):
+        yield chunk, True, True, 100
+
+
+def _sample_indexed_bias_regions(
+    index: Any,
+    fasta_path: Path,
+    *,
+    n_windows: int = 128,
+    window_size: int = 200_000,
+    seed: int = 1,
+) -> list[tuple[str, int, int]]:
+    """Choose deterministic non-overlapping genomic windows for Tn5 sampling."""
+    lengths = fasta_chrom_lengths(fasta_path)
+    blocks: list[tuple[str, int]] = []
+    for chrom in index.contigs:
+        length = lengths.get(str(chrom))
+        if length is None or length <= 0:
+            continue
+        n_blocks = (int(length) + int(window_size) - 1) // int(window_size)
+        blocks.extend((str(chrom), block) for block in range(n_blocks))
+    if not blocks:
+        return []
+    if len(blocks) > int(n_windows):
+        rng = np.random.default_rng(int(seed))
+        selected_indices = np.sort(
+            rng.choice(len(blocks), size=int(n_windows), replace=False)
+        )
+    else:
+        selected_indices = np.arange(len(blocks), dtype=np.int64)
+    regions: list[tuple[str, int, int]] = []
+    for selected in selected_indices.tolist():
+        chrom, block = blocks[selected]
+        start = block * int(window_size)
+        end = min(start + int(window_size), int(lengths[chrom]))
+        if end > start:
+            regions.append((chrom, start, end))
+    return regions
+
+
+def _expected_genome_kmer_counts(
+    adata: ad.AnnData,
+    *,
+    name: str,
+    fasta_path: Path,
+    chroms: Sequence[str],
+    k: int,
+    cache_dir: str | Path | None,
+) -> np.ndarray:
+    """Reuse stored or persistently cached Tn5 reference k-mer counts."""
+    n_kmers = 4**int(k)
+    previous_params = adata.uns.get(f"{name}_params")
+    stored = adata.uns.get(f"{name}_tn5_genome_kmer_counts")
+    if (
+        stored is not None
+        and isinstance(previous_params, Mapping)
+        and Path(str(previous_params.get("genome_fasta", ""))).expanduser().resolve()
+        == Path(fasta_path).expanduser().resolve()
+        and int(previous_params.get("kmer_length", -1)) == int(k)
+    ):
+        counts = np.asarray(stored, dtype=np.int64)
+        if counts.shape == (n_kmers,):
+            return counts.copy()
+    return genome_kmer_counts_cached(
+        fasta_path,
+        chroms,
+        int(k),
+        cache_dir=cache_dir,
+    )
+
+
 def _sample_bias_events(
     parts: dict[str, list[np.ndarray]],
     counts: np.ndarray,
@@ -873,15 +1027,15 @@ getFootprints = get_footprints
 
 __all__ = [
     "PositionWeightMatrix",
-    "add_motif_annotations",
     "addFootprints",
     "add_footprints",
+    "add_motif_annotations",
     "build_motif_match_matrix",
     "compute_group_motif_accessibility",
     "extract_peak_sequences",
-    "get_jaspar_motifs",
     "getFootprints",
     "get_footprints",
+    "get_jaspar_motifs",
     "normalize_footprints",
     "plotFootprints",
     "plot_footprints",

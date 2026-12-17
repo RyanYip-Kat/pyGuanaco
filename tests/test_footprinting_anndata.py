@@ -519,7 +519,13 @@ def test_peak2gene_links_use_gtf_and_gene_anndata(motif_dataset):
         force=True,
         verbose=False,
     )
-    links = get_peak2gene_links(adata, cor_cutoff=0.95)
+    links = get_peak2gene_links(
+        adata,
+        cor_cutoff=0.95,
+        fdr_cutoff=None,
+        var_cutoff_atac=None,
+        var_cutoff_rna=None,
+    )
     pairs = set(zip(links["peakName"], links["geneName"]))
 
     assert ("chr1:10-30", "G1") in pairs
@@ -527,13 +533,97 @@ def test_peak2gene_links_use_gtf_and_gene_anndata(motif_dataset):
     assert links.loc[
         (links["peakName"] == "chr1:10-30") & (links["geneName"] == "G1"),
         "correlation",
-    ].iloc[0] == pytest.approx(1.0)
+    ].iloc[0] == pytest.approx(0.999287, abs=1e-4)
 
     reloaded_links = get_peak2gene_links(
         adata,
         cor_cutoff=0.95,
+        fdr_cutoff=None,
+        var_cutoff_atac=None,
+        var_cutoff_rna=None,
     )
     assert isinstance(reloaded_links, pd.DataFrame)
+    assert {"VarQATAC", "VarQRNA", "TStat", "Pval"}.issubset(reloaded_links)
+
+
+def test_get_peak2gene_links_applies_archr_filters_and_returns_loops(motif_dataset):
+    adata, _, _, _ = motif_dataset
+    adata.uns["peak2gene_links"] = pd.DataFrame(
+        [
+            {
+                "chrom": "chr1",
+                "peakName": "p1",
+                "geneName": "G1",
+                "peak_start": 100,
+                "peak_end": 120,
+                "gene_tss": 400,
+                "distance": 290,
+                "correlation": 0.8,
+                "FDR": 1e-5,
+                "VarQATAC": 0.9,
+                "VarQRNA": 0.8,
+            },
+            {
+                "chrom": "chr1",
+                "peakName": "p2",
+                "geneName": "G2",
+                "peak_start": 110,
+                "peak_end": 130,
+                "gene_tss": 500,
+                "distance": 380,
+                "correlation": 0.8,
+                "FDR": 0.01,
+                "VarQATAC": 0.9,
+                "VarQRNA": 0.8,
+            },
+            {
+                "chrom": "chr1",
+                "peakName": "p3",
+                "geneName": "G3",
+                "peak_start": 120,
+                "peak_end": 140,
+                "gene_tss": 600,
+                "distance": 470,
+                "correlation": 0.8,
+                "FDR": 1e-5,
+                "VarQATAC": 0.1,
+                "VarQRNA": 0.8,
+            },
+            {
+                "chrom": "chr1",
+                "peakName": "p4",
+                "geneName": "G4",
+                "peak_start": 130,
+                "peak_end": 150,
+                "gene_tss": 700,
+                "distance": 560,
+                "correlation": 0.3,
+                "FDR": 1e-5,
+                "VarQATAC": 0.9,
+                "VarQRNA": 0.8,
+            },
+        ]
+    ).to_dict(orient="list")
+
+    loops = get_peak2gene_links(
+        adata,
+        cor_cutoff=0.45,
+        fdr_cutoff=1e-4,
+        var_cutoff_atac=0.25,
+        var_cutoff_rna=0.25,
+        resolution=10,
+        return_loops=True,
+    )
+
+    assert loops["peakName"].tolist() == ["p1"]
+    assert loops["geneName"].tolist() == ["G1"]
+    assert loops["start1"].tolist() == [115]
+    assert loops["end1"].tolist() == [115]
+    assert loops["start2"].tolist() == [405]
+    assert loops["end2"].tolist() == [405]
+    assert loops["start"].tolist() == [115]
+    assert loops["end"].tolist() == [405]
+    assert loops["value"].tolist() == pytest.approx([0.8])
 
 
 def test_co_accessibility_uses_reduced_dims_and_peak_coordinates(motif_dataset):
@@ -554,3 +644,143 @@ def test_co_accessibility_uses_reduced_dims_and_peak_coordinates(motif_dataset):
     assert {"start1", "end1", "start2", "end2", "correlation"} <= set(links)
     assert not links.empty
     assert links["correlation"].max() == pytest.approx(1.0)
+    assert adata.uns["co_accessibility_params"]["dims_used"] == [0, 1]
+
+
+def test_co_accessibility_uses_archr_depth_filter_and_row_scaling(motif_dataset):
+    adata, _, _, _ = motif_dataset
+    adata.obsm["X_lsi"] = np.column_stack(
+        [
+            np.arange(8, dtype=float),
+            np.array([0, 0, 1, 1, 2, 2, 3, 3], dtype=float),
+            np.arange(8, dtype=float)[::-1],
+        ]
+    )
+    adata.uns["X_lsi_params"] = {"scaleDims": True}
+    adata.uns["X_lsi_depth_correlations"] = np.array(
+        [
+            [0.1, 0.2, 0.3],
+            [0.9, 0.1, 0.2],
+        ]
+    )
+
+    add_co_accessibility(
+        adata,
+        reduced_dims="X_lsi",
+        cor_cutoff=0.75,
+        max_dist=130,
+        k=2,
+        knn_iteration=4,
+        overlap_cutoff=0.8,
+        force=True,
+        verbose=False,
+    )
+
+    params = adata.uns["co_accessibility_params"]
+    assert params["dims_used"] == [1, 2]
+    assert params["scale_dims"] is True
+
+
+def test_coaccessibility_group_normalization_uses_archr_sums_and_scale_to():
+    from pyguanaco.footprinting.integrative import _normalized_group_matrix
+
+    matrix = sparse.csr_matrix(
+        np.array(
+            [
+                [10, 1],
+                [10, 2],
+                [10, 4],
+                [10, 6],
+                [10, 8],
+                [10, 10],
+            ],
+            dtype=float,
+        )
+    )
+    groups = [
+        np.array([0]),
+        np.array([1, 2]),
+        np.array([3, 4, 5]),
+    ]
+
+    normalized = _normalized_group_matrix(
+        matrix,
+        groups,
+        scale_to=100.0,
+        log2_norm=True,
+    )
+
+    expected = np.array(
+        [
+            [
+                np.log2((10.0 / 11.0) * 100.0 + 1.0),
+                np.log2((20.0 / 26.0) * 100.0 + 1.0),
+                np.log2((30.0 / 54.0) * 100.0 + 1.0),
+            ],
+            [
+                np.log2((1.0 / 11.0) * 100.0 + 1.0),
+                np.log2((6.0 / 26.0) * 100.0 + 1.0),
+                np.log2((24.0 / 54.0) * 100.0 + 1.0),
+            ],
+        ]
+    )
+
+    assert normalized.shape == (2, 3)
+    assert np.allclose(normalized, expected)
+
+
+def test_get_co_accessibility_returns_tiled_unique_archr_loops(motif_dataset):
+    adata, _, _, _ = motif_dataset
+    adata.uns["co_accessibility"] = pd.DataFrame(
+        [
+            {
+                "seqnames": "chr1",
+                "start1": 100,
+                "end1": 120,
+                "start2": 200,
+                "end2": 220,
+                "correlation": 0.7,
+                "TStat": 4.0,
+                "Pval": 0.01,
+                "FDR": 0.02,
+            },
+            {
+                "seqnames": "chr1",
+                "start1": 200,
+                "end1": 220,
+                "start2": 100,
+                "end2": 120,
+                "correlation": 0.7,
+                "TStat": 4.0,
+                "Pval": 0.01,
+                "FDR": 0.02,
+            },
+            {
+                "seqnames": "chr1",
+                "start1": 120,
+                "end1": 140,
+                "start2": 300,
+                "end2": 320,
+                "correlation": 0.9,
+                "TStat": 6.0,
+                "Pval": 0.001,
+                "FDR": 0.002,
+            },
+        ]
+    ).to_dict(orient="list")
+
+    loops = get_co_accessibility(
+        adata,
+        cor_cutoff=0.5,
+        resolution=10,
+        return_loops=True,
+    )
+
+    assert loops["correlation"].tolist() == pytest.approx([0.9, 0.7])
+    assert loops["start1"].tolist() == [135, 115]
+    assert loops["end1"].tolist() == [135, 115]
+    assert loops["start2"].tolist() == [315, 215]
+    assert loops["end2"].tolist() == [315, 215]
+    assert loops["start"].tolist() == [135, 115]
+    assert loops["end"].tolist() == [315, 215]
+    assert loops["value"].tolist() == pytest.approx([0.9, 0.7])
