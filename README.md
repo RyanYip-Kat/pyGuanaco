@@ -38,6 +38,7 @@
 | `pyguanaco.trajectory` | 轨迹、pseudotime、轨迹热图 | `uns` / `obs`、Plotly 图 |
 | `pyguanaco.io` | 10x ATAC 读取、验证、H5AD 转换 | AnnData / H5AD |
 | `pyguanaco.qc` | ArchR 对齐 ATAC QC 指标、阈值过滤、分组汇总 | `obs`、`uns["ATAC_QC"]`、QC 表 |
+| `pyguanaco.enrich` | Peak2GO、代谢 MSigDB、BAG/Module/TF 三路线 | `uns["Peak2GO"]`、`obsm`、富集表 |
 | `pyguanaco.compose` | 拼图、报告、统计审计 | Plotly 图、HTML、JSON |
 
 ## API 增加与修复汇总
@@ -53,6 +54,7 @@
 | 差异分析与绘图 | `get_marker_features`、`get_marker_genes`、`plot_marker_heatmap`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_peak2gene_heatmap`、`plot_tf_regulators` | 修复/融合 | ArchPy 依赖移除，配色与主题统一为 pyGuanaco 风格，`n_top` 每组独立排序 |
 | Browser track | `plot_browser_track`、`plot_track` | 修复/增强 | bulk/sc/feature/loop/gene 多轨，Tabix 区域读取，CoA/P2G loops 自动联动 |
 | ATAC QC | `add_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`plot_atac_qc_scatter`、`plot_atac_qc_distributions`、`plot_atac_qc_summary` | 新增 | ArchR 对齐 TSS enrichment、nucleosome/promoter/blacklist ratio，流式/并行 fragment 扫描与 QC 图 |
+| Peak2GO 富集 | `GeneSetCollection`、`gene_sets_from_mapping`、`load_msigmetabolismdb`、`run_peak2go_enrichment`、`get_peak2go_results`、`plot_peak2go_enrichment`、`plot_peak2go_pathway_activity`、`peak_enrich_go.py` | 新增 | 内置 human/mouse 代谢 GMT、fragment/Tabix 背景、度归一化 peak→gene、BAG/Module/TF 三路线、peak list/mapping 直入、单细胞通路活性与无重叠 dotplot |
 | Pipeline 与测试脚本 | `process_10x_atac.py`、`pipeline_atac.py`、`plots_de_scatac.py`、`co2p2g_atac.py` | 新增/更新 | 统一 scATAC 流程、`X_lsi`/`X_umap` 的 `--force` 重算、移除 `PipelineLSI`/`X_pipeline_umap` |
 
 > 下述配图来自仓库真实测试数据在当前流程下的运行结果；可复现的原始产物位于
@@ -917,6 +919,135 @@ plot_track(view, "chr19:33290000-33310000", groupby="Clusters")
 
 `add_motif_annotations()`、`add_bgd_peaks()` 和 `add_deviations_matrix()` 会自动
 从 `adata.uns["genome"]["fasta"]` 找到参考基因组。
+
+### Peak2GO 代谢通路富集
+
+`pyguanaco.enrich` 将 peak set 经 gene 调控层映射到代谢 GO/通路。所有计算均在
+Python 中完成，不依赖 ArchPy、ArchR 或 R 包。实现和公式详见
+[`peak2go.md`](peak2go.md)。
+
+```python
+from pyguanaco import (
+    get_peak2go_results,
+    load_msigmetabolismdb,
+    plot_peak2go_enrichment,
+    plot_peak2go_pathway_activity,
+    run_peak2go_enrichment,
+)
+
+database = load_msigmetabolismdb(species="auto", adata=atac_adata)
+result = run_peak2go_enrichment(
+    atac_adata,
+    group_by="Clusters",
+    groups=["T cells"],
+    method="BAG-Peak2GO",     # 默认；也支持 "module" / "tf"
+    categories=("BP", "KEGG", "REACTOME"),
+    n_top_peaks=2000,
+    fragment_threads=4,
+)
+stored = get_peak2go_results(atac_adata)
+plot_peak2go_enrichment(result, n=20)
+plot_peak2go_pathway_activity(atac_adata, group_by="Clusters")
+```
+
+本次新增 API 与脚本：
+
+| API / 脚本 | 用途 | 主要结果 |
+|---|---|---|
+| `GeneSetCollection` | 带物种、类别、term/成员索引的只读 gene-set 容器 | `terms`、`members`、`genes` |
+| `gene_sets_from_mapping` | 将内存中的 `{term: [genes]}` 转成标准集合 | `GeneSetCollection` |
+| `load_msigmetabolismdb` | 读取内置压缩数据库、原始 GMT 或自定义数据库目录 | `GeneSetCollection` |
+| `run_peak2go_enrichment` | BAG / Module / TF-mediated 三路线统一入口 | enrichment、gene score、module、pathway activity |
+| `get_peak2go_results` | 从 `adata.uns["Peak2GO"]` 和 `obsm` 重建结果 | 结果字典 |
+| `plot_peak2go_enrichment` | 绘制单 program 效应图或 term × program dotplot | Plotly `Figure` |
+| `plot_peak2go_pathway_activity` | 绘制单细胞/分组 pathway activity 热图 | Plotly `Figure` |
+| `peak_enrich_go.py` | 从 marker peak 到三路线比较的完整真实数据测试脚本 | 表、图、H5AD、manifest |
+
+`peaks` 可直接传入 peak 名 list、整数索引、Boolean mask、`{peak: score}`，或
+`{group: {peak: score}}` 多组输入；未提供 score 时使用该 peak 的平均归一化
+可及性。也可以传入 `gene_sets={...}` 使用自定义通路集合。
+
+三种路线共享同一个 API：
+
+- `BAG-Peak2GO`：fragment 局部侧翼/短 fragment 背景 + PeakMatrix +
+  degree-normalized peak→gene 图 + RA-GSEA；
+- `Module-Peak2GO`：共调控 peak module → gene → GO；
+- `TF-mediated`：复用现有 `add_motif_annotations()`、
+  `get_positive_tf_regulators()` 做 motif/TF 支持的候选调控证据。
+
+内置数据库预处理资产位于 `src/pyguanaco/enrich/data/`，由
+`scripts/preprocess_msigmetabolismdb.py` 从 `msigmetabolismdb/` 生成。
+结果保存在 `adata.uns["Peak2GO"]` 和
+`adata.obsm["Peak2GOPathwayActivity"]`，pathway 名称保存在
+`adata.uns["Peak2GOPathway_names"]`。
+
+批量 marker-peak 测试脚本：
+
+```bash
+.venv/bin/python peak_enrich_go.py \
+  --input output/atac/co2p2g/co2p2g_atac.h5ad \
+  --output-dir output/atac/enrich \
+  --groupby Clusters \
+  --n-peaks 100 \
+  --figure-format png
+```
+
+脚本对每个 group 选择 top 100 peak markers，运行三种方法并生成比较表、
+marker/富集/pathway activity 图、最终 H5AD 与 manifest，详见
+[`peak2go.md`](peak2go.md)。
+
+#### 真实数据验证结果
+
+以下结果由 `peak_enrich_go.py` 在仓库真实 ATAC 数据上生成：
+
+| 指标 | 结果 |
+|---|---:|
+| 输入矩阵 | 5,159 cells × 67,315 peaks |
+| 分组与选峰 | 8 个 `Clusters` × 每组 top 100 = 800 peaks |
+| 数据库 | human：5,402 terms、18,067 genes，16,571 genes 进入 peak→gene 网络 |
+| 检验 term 数 | 5,207 |
+| `BAG-Peak2GO` | 41,656 行，最小 FDR = 0.1514，0 个 FDR ≤ 0.05 |
+| `Module-Peak2GO` | 114,554 行，最小 FDR = 0.0908，0 个 FDR ≤ 0.05 |
+| `TF-mediated` | 41,656 行，最小 FDR = 0.1072，0 个 FDR ≤ 0.05 |
+| BAG vs TF | top-20 term Jaccard 0.25–0.90（中位数 0.54）；NES Spearman 0.79–0.94 |
+| BAG vs Module | top-20 term Jaccard 0.00–0.18（中位数 0.04）；NES Spearman -0.02–0.61 |
+| 全流程运行时间 | 425.9 秒 |
+
+这轮测试用于验证接口与流程可运行：每组仅选 100 个 peak，bootstrap 次数为
+100，因此没有达到 `FDR ≤ 0.05` 的 term；该结果不应直接解释为生物学上的
+阴性结论。BAG 与 TF 路线高度一致，Module 路线因先聚类再按 module 检验，
+top-term 组成更分化。
+
+![8 个 cluster 的 top-20 marker peak](docs/assets/atac-peak2go-markers-top20.png)
+
+*图：每个 cluster 独立排序后的 top-20 marker peak。完整 800 个 peak 见
+[`peak_markers_top100.csv`](output/atac/enrich/peak_markers_top100.csv)。*
+
+![BAG-Peak2GO 三路线比较 dotplot](docs/assets/atac-peak2go-bag-dotplot.png)
+
+![Module-Peak2GO dotplot](docs/assets/atac-peak2go-module-dotplot.png)
+
+![TF-mediated Peak2GO dotplot](docs/assets/atac-peak2go-tf-dotplot.png)
+
+*图：三种路线各自 top-20 term 的 NES 与 FDR。点大小表示 overlap，颜色表示
+NES；多 program 标签自动旋转并保留为 dotplot，避免直接叠加文本造成重叠。*
+
+![Peak2GO 三方法的一致性比较](docs/assets/atac-peak2go-method-comparison.png)
+
+*图：每个 cluster 的最佳 term 显著性、top-20 term Jaccard、全部 tested term
+的 NES Spearman 一致性。数值明细见
+[`method_comparison.csv`](output/atac/enrich/method_comparison.csv)。*
+
+完整结果文件：
+
+| 产物 | 内容 |
+|---|---|
+| [`peak_markers_summary.csv`](output/atac/enrich/peak_markers_summary.csv) | 每个 group 的选峰数量、显著性数量与 log2FC 摘要 |
+| [`enrichment_bag.csv`](output/atac/enrich/enrichment_bag.csv) | BAG-Peak2GO 全部 term × group 结果 |
+| [`enrichment_module.csv`](output/atac/enrich/enrichment_module.csv) | Module-Peak2GO 全部 term × module 结果 |
+| [`enrichment_tf.csv`](output/atac/enrich/enrichment_tf.csv) | TF-mediated 全部结果 |
+| [`top_terms_comparison.csv`](output/atac/enrich/top_terms_comparison.csv) | 三路线并排 top terms |
+| [`peak_enrich_go_manifest.json`](output/atac/enrich/peak_enrich_go_manifest.json) | 参数、数据库、耗时和输出清单 |
 
 ## scATAC 降维、聚类与轨迹
 

@@ -18,6 +18,10 @@ from .embedding import (
     plot_embedding_comparison,
     plot_embedding_features,
 )
+from .enrich import (
+    plot_peak2go_enrichment,
+    plot_peak2go_pathway_activity,
+)
 from .export import plot_pdf
 from .matrix import plot_matrix
 from .qc import (
@@ -63,6 +67,8 @@ __all__ = [
     "plot_pdf",
     "plot_peak2gene_group_heatmap",
     "plot_peak2gene_heatmap",
+    "plot_peak2go_enrichment",
+    "plot_peak2go_pathway_activity",
     "plot_sequence_logo",
     "plot_tf_regulators",
     "plot_track",

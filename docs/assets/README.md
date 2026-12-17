@@ -25,6 +25,11 @@
 | `atac-peak2gene-browser.png` | `output/atac/co2p2g/figures/peak2gene_browser_track.png` | `co2p2g_atac.py` |
 | `atac-co2p2g-combined.png` | `output/atac/co2p2g/figures/combined_browser_track.png` | `co2p2g_atac.py` |
 | `atac-peak2gene-heatmap.png` | `output/atac/co2p2g/figures/peak2gene_heatmap.png` | `co2p2g_atac.py` |
+| `atac-peak2go-markers-top20.png` | `output/atac/enrich/figures/peak_markers_top20.png` | `peak_enrich_go.py` |
+| `atac-peak2go-bag-dotplot.png` | `output/atac/enrich/figures/peak2go_bag_dotplot.png` | `peak_enrich_go.py` |
+| `atac-peak2go-module-dotplot.png` | `output/atac/enrich/figures/peak2go_module_dotplot.png` | `peak_enrich_go.py` |
+| `atac-peak2go-tf-dotplot.png` | `output/atac/enrich/figures/peak2go_tf_dotplot.png` | `peak_enrich_go.py` |
+| `atac-peak2go-method-comparison.png` | `output/atac/enrich/figures/peak2go_method_comparison.png` | `peak_enrich_go.py` |
 
 真实输入：
 
@@ -38,4 +43,10 @@
 .venv/bin/python pipeline_atac.py
 .venv/bin/python plots_de_scatac.py
 .venv/bin/python co2p2g_atac.py --figure-format html --force
+.venv/bin/python peak_enrich_go.py \
+  --input output/atac/co2p2g/co2p2g_atac.h5ad \
+  --output-dir output/atac/enrich \
+  --groupby Clusters \
+  --n-peaks 100 \
+  --figure-format png
 ```

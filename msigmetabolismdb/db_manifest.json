@@ -1,0 +1,54 @@
+{
+  "description": "Embedded metabolic gene-set database preprocessed from MetabolicMSigDB into the ./data reference GMT format (<name>\\t<ID|URL>\\t<genes...>).",
+  "source_dir": "MetabolicMSigDB",
+  "reference_kegg": "data/KEGG_metabolism_nc.gmt",
+  "reference_reactome": "data/REACTOME_metabolism.gmt",
+  "kegg_map": "scripts/kegg_hsa_pathways.tsv",
+  "files": {
+    "human/BP": {
+      "sets": 2061,
+      "source": "MetabolicMSigDB/human/BP_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/human/BP_metabolism.gmt"
+    },
+    "human/CC": {
+      "sets": 139,
+      "source": "MetabolicMSigDB/human/CC_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/human/CC_metabolism.gmt"
+    },
+    "human/MF": {
+      "sets": 519,
+      "source": "MetabolicMSigDB/human/MF_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/human/MF_metabolism.gmt"
+    },
+    "human/KEGG": {
+      "sets": 844,
+      "source": "MetabolicMSigDB/human/KEGG_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/human/KEGG_metabolism.gmt"
+    },
+    "human/REACTOME": {
+      "sets": 1839,
+      "source": "MetabolicMSigDB/human/REACTOME_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/human/REACTOME_metabolism.gmt"
+    },
+    "mouse/BP": {
+      "sets": 2087,
+      "source": "MetabolicMSigDB/mouse/BP_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/mouse/BP_metabolism.gmt"
+    },
+    "mouse/CC": {
+      "sets": 129,
+      "source": "MetabolicMSigDB/mouse/CC_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/mouse/CC_metabolism.gmt"
+    },
+    "mouse/MF": {
+      "sets": 526,
+      "source": "MetabolicMSigDB/mouse/MF_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/mouse/MF_metabolism.gmt"
+    },
+    "mouse/REACTOME": {
+      "sets": 1333,
+      "source": "MetabolicMSigDB/mouse/REACTOME_metabolism.gmt",
+      "target": "src/scmsigmetabolism/data/mouse/REACTOME_metabolism.gmt"
+    }
+  }
+}

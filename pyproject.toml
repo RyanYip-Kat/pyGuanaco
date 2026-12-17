@@ -46,6 +46,7 @@ include-package-data = true
 
 [tool.setuptools.package-data]
 "pyguanaco.footprinting" = ["data/*.npz"]
+"pyguanaco.enrich" = ["data/*.json.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

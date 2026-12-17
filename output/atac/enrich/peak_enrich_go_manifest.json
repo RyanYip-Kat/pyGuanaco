@@ -1,0 +1,147 @@
+{
+  "status": "success",
+  "runtime_seconds": 425.896,
+  "input": "/home/ye/Work/Python/pyGuanaco/output/atac/co2p2g/co2p2g_atac.h5ad",
+  "h5ad": "peak_enrich_go.h5ad",
+  "groupby": "Clusters",
+  "n_peaks_per_group": 100,
+  "groups": [
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8"
+  ],
+  "methods": [
+    "BAG-Peak2GO",
+    "Module-Peak2GO",
+    "TF-mediated"
+  ],
+  "database": {
+    "species": "human",
+    "categories": [
+      "BP",
+      "CC",
+      "MF",
+      "KEGG",
+      "REACTOME"
+    ],
+    "n_terms": 5402,
+    "n_genes": 18067,
+    "source": "msigmetabolismdb",
+    "n_genes_mapped_to_network": 16571,
+    "n_terms_tested": 5207
+  },
+  "marker_summary": [
+    {
+      "group": "1",
+      "n_cells": 1120,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 31129,
+      "n_significant_positive_markers": 4492,
+      "n_selected": 100,
+      "top_peak": "chr9:107487151-107490633",
+      "top_log2fc": 2.7738689306694937,
+      "median_selected_log2fc": 3.683402217576816
+    },
+    {
+      "group": "2",
+      "n_cells": 1089,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 26141,
+      "n_significant_positive_markers": 362,
+      "n_selected": 100,
+      "top_peak": "chr9:4596085-4597113",
+      "top_log2fc": 3.6938008695667426,
+      "median_selected_log2fc": 2.6073123749087777
+    },
+    {
+      "group": "3",
+      "n_cells": 655,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 33132,
+      "n_significant_positive_markers": 0,
+      "n_selected": 100,
+      "top_peak": "chr3:159929341-159930124",
+      "top_log2fc": 1.2904174696622523,
+      "median_selected_log2fc": 2.552381319086199
+    },
+    {
+      "group": "4",
+      "n_cells": 620,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 24513,
+      "n_significant_positive_markers": 901,
+      "n_selected": 100,
+      "top_peak": "chr1:184386377-184389288",
+      "top_log2fc": 4.0454978775853405,
+      "median_selected_log2fc": 3.745020864462594
+    },
+    {
+      "group": "5",
+      "n_cells": 535,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 26711,
+      "n_significant_positive_markers": 1,
+      "n_selected": 100,
+      "top_peak": "chr8:100430474-100431497",
+      "top_log2fc": 1.7264349083610164,
+      "median_selected_log2fc": 2.2338434236532576
+    },
+    {
+      "group": "6",
+      "n_cells": 481,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 25585,
+      "n_significant_positive_markers": 2075,
+      "n_selected": 100,
+      "top_peak": "chr8:11491811-11493712",
+      "top_log2fc": 5.910709014208519,
+      "median_selected_log2fc": 4.426818885679187
+    },
+    {
+      "group": "7",
+      "n_cells": 392,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 26388,
+      "n_significant_positive_markers": 67,
+      "n_selected": 100,
+      "top_peak": "chr16:75620259-75620800",
+      "top_log2fc": 6.5811819188011365,
+      "median_selected_log2fc": 2.08870439369113
+    },
+    {
+      "group": "8",
+      "n_cells": 267,
+      "n_total_peaks": 67315,
+      "n_positive_markers": 28675,
+      "n_significant_positive_markers": 82,
+      "n_selected": 100,
+      "top_peak": "chr19:2680790-2682024",
+      "top_log2fc": 3.8020768365305924,
+      "median_selected_log2fc": 2.727969145585167
+    }
+  ],
+  "tables": {
+    "peak_markers_top100": "peak_markers_top100.csv",
+    "peak_markers_summary": "peak_markers_summary.csv",
+    "enrichment_bag": "enrichment_bag.csv",
+    "enrichment_module": "enrichment_module.csv",
+    "enrichment_tf": "enrichment_tf.csv",
+    "method_comparison": "method_comparison.csv",
+    "top_terms_comparison": "top_terms_comparison.csv"
+  },
+  "figures": {
+    "peak_markers": "figures/peak_markers_top20.png",
+    "peak2go_bag_dotplot": "figures/peak2go_bag_dotplot.png",
+    "peak2go_bag_pathway_activity": "figures/peak2go_bag_pathway_activity.png",
+    "peak2go_module_dotplot": "figures/peak2go_module_dotplot.png",
+    "peak2go_module_pathway_activity": "figures/peak2go_module_pathway_activity.png",
+    "peak2go_tf_dotplot": "figures/peak2go_tf_dotplot.png",
+    "peak2go_tf_pathway_activity": "figures/peak2go_tf_pathway_activity.png",
+    "peak2go_method_comparison": "figures/peak2go_method_comparison.png"
+  }
+}
