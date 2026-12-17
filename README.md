@@ -37,6 +37,7 @@
 | `pyguanaco.clustering` | 图聚类、marker 检测 | `obs`、marker 表 |
 | `pyguanaco.trajectory` | 轨迹、pseudotime、轨迹热图 | `uns` / `obs`、Plotly 图 |
 | `pyguanaco.io` | 10x ATAC 读取、验证、H5AD 转换 | AnnData / H5AD |
+| `pyguanaco.qc` | ArchR 对齐 ATAC QC 指标、阈值过滤、分组汇总 | `obs`、`uns["ATAC_QC"]`、QC 表 |
 | `pyguanaco.compose` | 拼图、报告、统计审计 | Plotly 图、HTML、JSON |
 
 ## API 增加与修复汇总
@@ -51,6 +52,7 @@
 | Motif/footprint | `add_motif_annotations`、`add_bgd_peaks`、`add_deviations_matrix`、`add_footprints`、`normalize_footprints`、`plot_footprints` | 新增/修复 | Tn5 6-mer bias、`Subtract`/`Divide` 校正、区域化 fragment 读取 |
 | 差异分析与绘图 | `get_marker_features`、`get_marker_genes`、`plot_marker_heatmap`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_peak2gene_heatmap`、`plot_tf_regulators` | 修复/融合 | ArchPy 依赖移除，配色与主题统一为 pyGuanaco 风格，`n_top` 每组独立排序 |
 | Browser track | `plot_browser_track`、`plot_track` | 修复/增强 | bulk/sc/feature/loop/gene 多轨，Tabix 区域读取，CoA/P2G loops 自动联动 |
+| ATAC QC | `add_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`plot_atac_qc_scatter`、`plot_atac_qc_distributions`、`plot_atac_qc_summary` | 新增 | ArchR 对齐 TSS enrichment、nucleosome/promoter/blacklist ratio，流式/并行 fragment 扫描与 QC 图 |
 | Pipeline 与测试脚本 | `process_10x_atac.py`、`pipeline_atac.py`、`plots_de_scatac.py`、`co2p2g_atac.py` | 新增/更新 | 统一 scATAC 流程、`X_lsi`/`X_umap` 的 `--force` 重算、移除 `PipelineLSI`/`X_pipeline_umap` |
 
 > 下述配图来自仓库真实测试数据在当前流程下的运行结果；可复现的原始产物位于
@@ -837,6 +839,68 @@ process_10x_atac(
 - `varm`：`LSA_components`；
 - `uns`：`genome`（FASTA/GTF）、`gene_annotation`、Cell Ranger motif 名称、
   Cell Ranger 摘要和来源信息。
+
+### ArchR 对齐的 ATAC QC
+
+`process_10x_atac.py` 增加显式 `--run-qc` 流程；不传该参数时保持原有转换行为。
+启用后会计算逐细胞 QC、写出指标/汇总表和三类图，并保存过滤后的 H5AD：
+
+```bash
+.venv/bin/python process_10x_atac.py \
+  --run-qc \
+  --qc-dir output/atac/qc \
+  --qc-figure-format png \
+  --qc-min-tss 4 \
+  --qc-min-frags 1000 \
+  --qc-max-frags 100000 \
+  --qc-threads 4
+```
+
+Python API 可独立组合计算、标注、过滤和绘图：
+
+```python
+from pyguanaco import (
+    add_atac_qc_metrics,
+    filter_atac_qc,
+    flag_atac_qc,
+    plot_atac_qc_distributions,
+    plot_atac_qc_scatter,
+    plot_atac_qc_summary,
+    summarize_atac_qc,
+)
+
+add_atac_qc_metrics(atac_adata)  # 单次扫描 fragments
+flag_atac_qc(
+    atac_adata,
+    min_tss=4,
+    min_frags=1_000,
+    max_frags=100_000,
+)
+qc_summary = summarize_atac_qc(atac_adata, group_by="sample")
+qc_filtered = filter_atac_qc(
+    atac_adata,
+    min_tss=4,
+    min_frags=1_000,
+    max_frags=100_000,
+)
+
+scatter = plot_atac_qc_scatter(atac_adata)          # log10(nFrags) vs TSS
+distributions = plot_atac_qc_distributions(atac_adata)
+pass_summary = plot_atac_qc_summary(atac_adata, group_by="sample")
+```
+
+| QC 指标 | ArchR 语义 | 默认过滤 |
+|---|---|---:|
+| `nFrags` | fragment 条数；忽略 fragments 第 5 列 `count` | `>= 1000` 且 `<= 100000` |
+| `TSSEnrichment` | TSS `±50 bp` 中心窗相对 `±1900–2000 bp` 两侧背景的 enrichment，`minNorm=0.2` | `>= 4` |
+| `NucleosomeRatio` | `(nDiFrags + nMultiFrags) / nMonoFrags`；147 bp 为单核小体阈值 | 可选最大值 |
+| `PromoterRatio` | promoter 区 fragment endpoints / `2 × nFrags`，默认上游 2000 bp、下游 100 bp | 仅可视化 |
+| `BlacklistRatio` | blacklist BED 中 endpoints / `2 × nFrags`；无 BED 时使用 Cell Ranger blacklist fragment 比例回退 | 可选最大值 |
+| `nPeaks` / `nCounts` | peak 矩阵中每细胞非零 peak 数与总 counts | 可选最小 peak 数 |
+
+`filter_atac_qc()` 返回新的 AnnData，原对象仍保留全部细胞及 `PassQC/QCReason`。
+阈值、参数、来源和过滤计数保存在 `adata.uns["ATAC_QC"]`。存在 `.tbi` 索引时，
+POSIX 环境默认按染色体并行扫描；整体耗时约为顺序版本的 1/3。
 
 生成后可直接用于：
 

@@ -38,6 +38,7 @@ from pyguanaco import (
 | 任务 | 主要 API | 关键结果 |
 |---|---|---|
 | 读取 10x ATAC | `read_10x_atac`、`process_10x_atac`、`validate_atac_adata` | AnnData / H5AD |
+| ArchR 对齐 ATAC QC | `add_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`summarize_atac_qc` | `obs`、`uns["ATAC_QC"]`、QC 表 |
 | 统一数据视图 | `SingleCellView`、`CellSelection` | 子集表达/可及性、嵌入坐标 |
 | RNA/ATAC 可视化 | `plot_dot`、`plot_matrix`、`plot_embedding`、`plot_violin`、`plot_groups` | Plotly `Figure` |
 | 多基因嵌入与插补对比 | `plot_embedding_features`、`plot_embedding_comparison` | 每个 marker 的 raw/imputed、GeneScore/GIM 图 |
@@ -106,6 +107,93 @@ process_10x_atac(
 
 转换后的 `obs` 包含 Cell Ranger QC、深度和聚类列；`obsm` 包含 `X_lsi`、
 `X_tsne` 和可选的 `X_cellranger_motifs`。
+
+### 3.1.1 ArchR 对齐的 ATAC QC
+
+`pyguanaco.qc` 针对 `process_10x_atac`/`read_10x_atac` 生成的 AnnData 计算
+逐细胞 QC，且不依赖 ArchPy 或 R。
+
+```python
+from pyguanaco import (
+    add_atac_qc_metrics,
+    filter_atac_qc,
+    flag_atac_qc,
+    get_atac_qc_metrics,
+    plot_atac_qc_distributions,
+    plot_atac_qc_scatter,
+    plot_atac_qc_summary,
+    summarize_atac_qc,
+)
+
+add_atac_qc_metrics(
+    adata,
+    blacklist=None,       # 可选 BED；不传时使用 Cell Ranger blacklist 比例回退
+    nuc_length=147,
+    tss_window=101,
+    tss_flank=2000,
+    tss_norm=100,
+    promoter_upstream=2000,
+    promoter_downstream=100,
+    threads=4,
+)
+
+qc_table = get_atac_qc_metrics(adata)
+flag_atac_qc(
+    adata,
+    min_tss=4.0,
+    min_frags=1000,
+    max_frags=100000,
+)
+summary = summarize_atac_qc(adata, group_by="sample")
+
+qc_scatter = plot_atac_qc_scatter(adata, log_x=True)
+qc_distributions = plot_atac_qc_distributions(adata)
+qc_pass_summary = plot_atac_qc_summary(adata, group_by="sample")
+
+# 返回只含通过细胞的 AnnData copy；原 adata 保留全部细胞与 PassQC
+filtered = filter_atac_qc(
+    adata,
+    min_tss=4.0,
+    min_frags=1000,
+    max_frags=100000,
+    min_peaks=None,
+    max_nucleosome_ratio=None,
+    max_blacklist_ratio=None,
+)
+```
+
+| 指标 | 定义 | 说明 |
+|---|---|---|
+| `nFrags` | fragment 行数 | 与 ArchR 一致，不乘以第 5 列 `count` |
+| `ReadsInTSS` / `TSSEnrichment` | TSS 中心 101 bp 与两侧 `±1900–2000 bp` 背景的 endpoint 计数和归一化比值 | `minNorm=0.2`，TSS 去重 |
+| `nMonoFrags` / `nDiFrags` / `nMultiFrags` | `<147`、`147–293`、`>=294 bp` fragment 数 | 可配置 `nuc_length` |
+| `NucleosomeRatio` | `(nDiFrags + nMultiFrags) / nMonoFrags` | 无 mono fragment 时为 NaN |
+| `ReadsInPromoter` / `PromoterRatio` | promoter endpoint 数；比例除以 `2 × nFrags` | 默认上游 2000 bp、下游 100 bp，并考虑链方向 |
+| `ReadsInBlacklist` / `BlacklistRatio` | blacklist endpoint 数；比例除以 `2 × nFrags` | 未提供 BED 时仅回退计算比例 |
+| `nPeaks` / `nCounts` | 非零 peak 数和矩阵总 counts | 来自 `obs` 或直接从 `X` 计算 |
+
+`flag_atac_qc()` 写入 `PassQC` 和 `QCReason`；`filter_atac_qc()` 返回过滤后的
+AnnData copy。参数、指标来源、阈值和失败原因计数保存到
+`adata.uns["ATAC_QC"]`。
+
+`process_10x_atac.py --run-qc` 的常用参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---:|---|
+| `--run-qc` | `False` | 显式启用 QC；不传时保持原转换行为 |
+| `--qc-dir` | `<output stem>_qc` | QC 表和图输出目录 |
+| `--qc-figure-format` | `png` | `png/svg/pdf/html` |
+| `--qc-min-tss` | `4.0` | 最低 TSS enrichment |
+| `--qc-min-frags` / `--qc-max-frags` | `1000` / `100000` | fragment 数上下限 |
+| `--qc-min-peaks` | `None` | 可选最低 peak 数 |
+| `--qc-max-nucleosome-ratio` | `None` | 可选 nucleosome ratio 上限 |
+| `--qc-max-blacklist-ratio` | `None` | 可选 blacklist ratio 上限 |
+| `--qc-threads` | `4` | 存在 `.tbi` 时 POSIX 并行工作进程数 |
+| `--qc-no-filter` | `False` | 保留全部细胞，仅写 `PassQC` 标注 |
+
+输出包括 `atac_qc_metrics.csv`、`atac_qc_summary.csv` 及
+`figures/atac_qc_scatter.*`、`figures/atac_qc_distributions.*`、
+`figures/atac_qc_pass_summary.*`。
 
 ### 3.2 SingleCellView 与 CellSelection
 
@@ -828,6 +916,9 @@ tss_enrichment = plot_tss_enrichment(
 |---|---|---|
 | `plot_fragment_sizes(..., return_df=True)` | DataFrame | 按 group 汇总片段长度分布 |
 | `plot_tss_enrichment(..., return_df=True)` | DataFrame | 按 group 汇总 TSS 周围归一化信号 |
+| `plot_atac_qc_scatter` | Plotly Figure | `log10(nFrags)` vs TSS enrichment 密度散点和阈值 |
+| `plot_atac_qc_distributions` | Plotly Figure | 各 QC 指标 Pass/Fail 分布与阈值 |
+| `plot_atac_qc_summary` | Plotly Figure / DataFrame | 按 sample/group 统计通过数量与通过率 |
 | `plot_browser_track` | Figure 或 `{symbol: Figure}` | ArchR 风格 bulk/sc/feature/loop/gene 轨道 |
 | `plot_track` | Plotly Figure 或 IGV 包装器 | `mode="static"` 或 `mode="interactive"` |
 
@@ -1271,8 +1362,9 @@ apply_plotly_theme(fig, base_size=10, grid=False)
 | 模块 | API |
 |---|---|
 | IO | `read_10x_atac`、`process_10x_atac`、`validate_atac_adata`、`save`、`export_stats` |
+| QC | `add_atac_qc_metrics`、`get_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`summarize_atac_qc` |
 | 视图 | `SingleCellView`、`CellSelection` |
-| 绘图 | `plot_embedding`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_dot`、`plot_matrix`、`plot_violin`、`plot_groups`、`marker_heatmap`、`plot_marker_heatmap`、`plot_enrich_heatmap`、`plot_enrichment_scatter`、`plot_motif_enrich_heatmap`、`plot_peak2gene_heatmap`、`plot_peak2gene_group_heatmap`、`plot_tf_regulators`、`plot_var_deviations`、`plot_track`、`plot_browser_track`、`plot_fragment_sizes`、`plot_tss_enrichment`、`plot_sequence_logo` |
+| 绘图 | `plot_embedding`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_dot`、`plot_matrix`、`plot_violin`、`plot_groups`、`marker_heatmap`、`plot_marker_heatmap`、`plot_enrich_heatmap`、`plot_enrichment_scatter`、`plot_motif_enrich_heatmap`、`plot_peak2gene_heatmap`、`plot_peak2gene_group_heatmap`、`plot_tf_regulators`、`plot_var_deviations`、`plot_track`、`plot_browser_track`、`plot_atac_qc_scatter`、`plot_atac_qc_distributions`、`plot_atac_qc_summary`、`plot_fragment_sizes`、`plot_tss_enrichment`、`plot_sequence_logo` |
 | 统计 | `run_test`、`pairwise_tests`、`StatResult` |
 | 差异分析 | `get_marker_features`、`get_marker_genes` |
 | 矩阵 | `add_gene_score_matrix`、`get_gene_scores`、`get_gene_names`、`get_gene_indices`、`color_by_gene_score`、`add_impute_weights`、`get_impute_weights`、`impute_matrix`、`impute_gene_scores`、`add_tile_matrix` |
@@ -1288,6 +1380,7 @@ apply_plotly_theme(fig, base_size=10, grid=False)
 | API 范围 | 函数 | 结果字段 |
 |---|---|---|
 | 区域 fragment 读取 | `ensure_fragment_index`、`open_fragment_index`、`FragmentIndex.fetch`、`iter_fragment_regions` | 索引文件、区域过滤后的 fragments |
+| ATAC QC | `add_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`summarize_atac_qc`、`plot_atac_qc_scatter`、`plot_atac_qc_distributions`、`plot_atac_qc_summary` | `obs`、`uns["ATAC_QC"]`、QC 表和图 |
 | ArchR LSI/UMAP | `add_iterative_lsi`、`add_umap`、`add_tsne` | `obsm[name]`、`*_params`、深度相关性和离群细胞 |
 | 降维/聚类/轨迹 | `add_clusters`、`add_trajectory`、`add_slingshot_trajectories`、`get_trajectory` | `obs`、`uns`、`TrajectoryMatrix` |
 | scATAC 矩阵 | `add_gene_score_matrix`、`add_impute_weights`、`get_impute_weights`、`impute_matrix` | `GeneScoreMatrix`、`MAGIC_weights`、imputed 矩阵 |

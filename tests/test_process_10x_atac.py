@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import subprocess
@@ -119,6 +120,22 @@ def tenx_outs(tmp_path):
             "peak_region_fragments": [40, 80, 120, 160, 0],
         }
     ).to_csv(outs / "singlecell.csv", index=False)
+    fragments = outs / "fragments.tsv.gz"
+    with gzip.open(fragments, "wt", encoding="utf-8") as handle:
+        for start, end, barcode, count in (
+            (95, 110, "AA-1", 1),
+            (96, 112, "AA-1", 1),
+            (97, 115, "AA-1", 1),
+            (98, 120, "AA-1", 1),
+            (99, 125, "AA-1", 1),
+            (45, 70, "CC-1", 1),
+            (46, 80, "CC-1", 1),
+            (47, 90, "CC-1", 1),
+            (500, 520, "GG-1", 1),
+        ):
+            handle.write(
+                f"chr1\t{start}\t{end}\t{barcode}\t{count}\n"
+            )
 
     (outs / "peak_annotation.tsv").write_text(
         "peak\tgene\tdistance\tpeak_type\n"
@@ -337,3 +354,60 @@ def test_process_10x_atac_builds_pyguanaco_ready_h5ad(tenx_outs, tmp_path):
     )
     add_deviations_matrix(adata, force=True, verbose=False)
     assert adata.obsm["MotifMatrix_z"].shape == (4, 1)
+
+
+def test_process_10x_atac_run_qc_filters_and_writes_artifacts(
+    tenx_outs,
+    tmp_path,
+):
+    outs, fasta, gtf, _, _ = tenx_outs
+    output = tmp_path / "converted" / "UVR-17-Q-ATAC.h5ad"
+    qc_dir = tmp_path / "qc"
+    env = os.environ.copy()
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["MPLCONFIGDIR"] = str(tmp_path / "mpl")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--input",
+            str(outs),
+            "--output",
+            str(output),
+            "--gtf",
+            str(gtf),
+            "--genome-fasta",
+            str(fasta),
+            "--run-qc",
+            "--qc-dir",
+            str(qc_dir),
+            "--qc-figure-format",
+            "html",
+            "--qc-min-frags",
+            "2",
+            "--qc-max-frags",
+            "100",
+            "--qc-min-tss",
+            "0.1",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    filtered = ad.read_h5ad(output)
+    assert filtered.obs_names.tolist() == ["AA-1", "CC-1"]
+    assert filtered.obs["PassQC"].tolist() == [True, True]
+    assert "ATAC_QC" in filtered.uns
+    assert (qc_dir / "atac_qc_metrics.csv").exists()
+    assert (qc_dir / "atac_qc_summary.csv").exists()
+    for figure_name in (
+        "atac_qc_scatter.html",
+        "atac_qc_distributions.html",
+        "atac_qc_pass_summary.html",
+    ):
+        path = qc_dir / "figures" / figure_name
+        assert path.exists() and path.stat().st_size > 0

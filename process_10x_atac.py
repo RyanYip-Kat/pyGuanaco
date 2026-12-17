@@ -6,7 +6,19 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from pyguanaco import process_10x_atac
+from pyguanaco import (
+    add_atac_qc_metrics,
+    filter_atac_qc,
+    flag_atac_qc,
+    get_atac_qc_metrics,
+    plot_atac_qc_distributions,
+    plot_atac_qc_scatter,
+    plot_atac_qc_summary,
+    process_10x_atac,
+    read_10x_atac,
+    save,
+    summarize_atac_qc,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_INPUT = Path("/home/ye/Data/UVR-17-Q-ATAC/outs")
@@ -77,11 +89,95 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Do not import the wide LSA components table into varm",
     )
+    parser.add_argument(
+        "--run-qc",
+        action="store_true",
+        help=(
+            "Compute ArchR-aligned ATAC QC metrics, write QC tables/figures, "
+            "and filter cells"
+        ),
+    )
+    parser.add_argument(
+        "--qc-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Directory for QC tables and figures "
+            "(default: <output stem>_qc beside the output H5AD)"
+        ),
+    )
+    parser.add_argument(
+        "--qc-figure-format",
+        choices=("png", "svg", "pdf", "html"),
+        default="png",
+        help="Format for QC figures (default: png)",
+    )
+    parser.add_argument(
+        "--qc-min-tss",
+        type=float,
+        default=4.0,
+        help="Minimum TSS enrichment score (default: 4.0)",
+    )
+    parser.add_argument(
+        "--qc-min-frags",
+        type=int,
+        default=1_000,
+        help="Minimum fragments per cell for QC filtering (default: 1000)",
+    )
+    parser.add_argument(
+        "--qc-max-frags",
+        type=int,
+        default=100_000,
+        help="Maximum fragments per cell for QC filtering (default: 100000)",
+    )
+    parser.add_argument(
+        "--qc-min-peaks",
+        type=int,
+        default=None,
+        help="Optional minimum detected peaks per cell",
+    )
+    parser.add_argument(
+        "--qc-max-nucleosome-ratio",
+        type=float,
+        default=None,
+        help="Optional maximum nucleosome ratio",
+    )
+    parser.add_argument(
+        "--qc-max-blacklist-ratio",
+        type=float,
+        default=None,
+        help="Optional maximum blacklist ratio",
+    )
+    parser.add_argument(
+        "--blacklist",
+        type=Path,
+        default=None,
+        help="Optional blacklist BED used for ArchR-style BlacklistRatio",
+    )
+    parser.add_argument(
+        "--qc-threads",
+        type=int,
+        default=4,
+        help=(
+            "Workers for indexed ATAC QC scanning "
+            "(default: 4; use 1 for sequential)"
+        ),
+    )
+    parser.add_argument(
+        "--qc-no-filter",
+        action="store_true",
+        help=(
+            "Keep all cells in the output H5AD while retaining PassQC flags"
+        ),
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.run_qc:
+        _run_qc_pipeline(args)
+        return 0
     process_10x_atac(
         args.input,
         args.output,
@@ -95,6 +191,99 @@ def main(argv: list[str] | None = None) -> int:
         skip_lsa_loadings=args.skip_lsa_loadings,
     )
     return 0
+
+
+def _run_qc_pipeline(args: argparse.Namespace) -> None:
+    adata = read_10x_atac(
+        args.input,
+        matrix_kind=args.matrix,
+        sample=args.sample,
+        gtf_path=args.gtf,
+        genome_fasta=args.genome_fasta,
+        min_peaks=args.min_peaks,
+        min_fragments=args.min_fragments,
+        skip_lsa_loadings=args.skip_lsa_loadings,
+    )
+    add_atac_qc_metrics(
+        adata,
+        blacklist=args.blacklist,
+        threads=args.qc_threads,
+    )
+    flag_atac_qc(
+        adata,
+        min_tss=args.qc_min_tss,
+        min_frags=args.qc_min_frags,
+        max_frags=args.qc_max_frags,
+        min_peaks=args.qc_min_peaks,
+        max_nucleosome_ratio=args.qc_max_nucleosome_ratio,
+        max_blacklist_ratio=args.qc_max_blacklist_ratio,
+    )
+
+    output = Path(args.output)
+    qc_dir = (
+        Path(args.qc_dir)
+        if args.qc_dir is not None
+        else output.with_name(f"{output.stem}_qc")
+    )
+    figure_dir = qc_dir / "figures"
+    qc_dir.mkdir(parents=True, exist_ok=True)
+    figure_dir.mkdir(parents=True, exist_ok=True)
+
+    get_atac_qc_metrics(adata).to_csv(
+        qc_dir / "atac_qc_metrics.csv"
+    )
+    summary_group = "sample" if "sample" in adata.obs else None
+    summarize_atac_qc(
+        adata,
+        group_by=summary_group,
+    ).to_csv(qc_dir / "atac_qc_summary.csv", index=False)
+
+    figures = {
+        "atac_qc_scatter": plot_atac_qc_scatter(adata, log_x=True),
+        "atac_qc_distributions": plot_atac_qc_distributions(adata),
+        "atac_qc_pass_summary": plot_atac_qc_summary(
+            adata,
+            group_by=summary_group,
+        ),
+    }
+    for file_stem, figure in figures.items():
+        save(
+            figure,
+            figure_dir / f"{file_stem}.{args.qc_figure_format}",
+            format=args.qc_figure_format,
+        )
+
+    if args.qc_no_filter:
+        result = adata
+    else:
+        result = filter_atac_qc(
+            adata,
+            min_tss=args.qc_min_tss,
+            min_frags=args.qc_min_frags,
+            max_frags=args.qc_max_frags,
+            min_peaks=args.qc_min_peaks,
+            max_nucleosome_ratio=args.qc_max_nucleosome_ratio,
+            max_blacklist_ratio=args.qc_max_blacklist_ratio,
+        )
+    _write_h5ad(result, output, compression=args.compression)
+    retained_label = "cells" if args.qc_no_filter else "QC-passing cells"
+    print(
+        f"Wrote {output} ({result.n_obs} {retained_label}, "
+        f"{result.n_vars} peaks)"
+    )
+    print(f"QC outputs: {qc_dir}")
+
+
+def _write_h5ad(adata, output: Path, *, compression: str) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f"{output.name}.tmp")
+    if temporary.exists():
+        temporary.unlink()
+    adata.write_h5ad(
+        temporary,
+        compression=None if compression == "none" else compression,
+    )
+    temporary.replace(output)
 
 
 if __name__ == "__main__":

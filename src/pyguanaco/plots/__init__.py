@@ -20,6 +20,11 @@ from .embedding import (
 )
 from .export import plot_pdf
 from .matrix import plot_matrix
+from .qc import (
+    plot_atac_qc_distributions,
+    plot_atac_qc_scatter,
+    plot_atac_qc_summary,
+)
 from .regulatory import (
     plot_peak2gene_group_heatmap,
     plot_peak2gene_heatmap,
@@ -40,6 +45,9 @@ __all__ = [
     "continuous_cmap",
     "continuous_palette",
     "marker_heatmap",
+    "plot_atac_qc_distributions",
+    "plot_atac_qc_scatter",
+    "plot_atac_qc_summary",
     "plot_browser_track",
     "plot_dot",
     "plot_embedding",

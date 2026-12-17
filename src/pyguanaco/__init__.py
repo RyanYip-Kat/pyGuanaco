@@ -76,6 +76,9 @@ from .plots import (
     continuous_cmap,
     continuous_palette,
     marker_heatmap,
+    plot_atac_qc_distributions,
+    plot_atac_qc_scatter,
+    plot_atac_qc_summary,
     plot_browser_track,
     plot_dot,
     plot_embedding,
@@ -103,6 +106,13 @@ from .plots import (
     standardize_by_group,
     theme_pyguanaco,
 )
+from .qc import (
+    add_atac_qc_metrics,
+    filter_atac_qc,
+    flag_atac_qc,
+    get_atac_qc_metrics,
+    summarize_atac_qc,
+)
 from .stats import StatResult, format_p_value, pairwise_tests, run_test
 
 __version__ = "0.1.0"
@@ -114,6 +124,7 @@ __all__ = [
     "SingleCellView",
     "StatResult",
     "__version__",
+    "add_atac_qc_metrics",
     "add_bgd_peaks",
     "add_co_accessibility",
     "add_deviations_matrix",
@@ -138,7 +149,10 @@ __all__ = [
     "enrich_motifs",
     "ensure_fragment_index",
     "export_stats",
+    "filter_atac_qc",
+    "flag_atac_qc",
     "format_p_value",
+    "get_atac_qc_metrics",
     "get_cmap",
     "get_co_accessibility",
     "get_discrete_colors",
@@ -169,6 +183,9 @@ __all__ = [
     "pairwise_tests",
     "peak_anno_enrichment",
     "plotFootprints",
+    "plot_atac_qc_distributions",
+    "plot_atac_qc_scatter",
+    "plot_atac_qc_summary",
     "plot_browser_track",
     "plot_dot",
     "plot_embedding",
@@ -201,6 +218,7 @@ __all__ = [
     "stallion_palette",
     "standardize_by_gene",
     "standardize_by_group",
+    "summarize_atac_qc",
     "theme_pyguanaco",
     "to_plotly_colorscale",
     "validate_atac_adata",
