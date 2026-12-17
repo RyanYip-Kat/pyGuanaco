@@ -20,7 +20,11 @@ from .embedding import (
 )
 from .export import plot_pdf
 from .matrix import plot_matrix
-from .regulatory import plot_peak2gene_heatmap, plot_tf_regulators
+from .regulatory import (
+    plot_peak2gene_group_heatmap,
+    plot_peak2gene_heatmap,
+    plot_tf_regulators,
+)
 from .style import (
     apply_plotly_theme,
     continuous_cmap,
@@ -48,8 +52,9 @@ __all__ = [
     "plot_marker_heatmap",
     "plot_matrix",
     "plot_motif_enrich_heatmap",
-    "plot_peak2gene_heatmap",
     "plot_pdf",
+    "plot_peak2gene_group_heatmap",
+    "plot_peak2gene_heatmap",
     "plot_sequence_logo",
     "plot_tf_regulators",
     "plot_track",

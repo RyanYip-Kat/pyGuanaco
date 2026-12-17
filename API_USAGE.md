@@ -927,6 +927,7 @@ from pyguanaco import (
     add_peak2gene_links,
     get_co_accessibility,
     get_peak2gene_links,
+    plot_peak2gene_group_heatmap,
     plot_peak2gene_heatmap,
 )
 
@@ -944,6 +945,24 @@ links = get_peak2gene_links(
     var_cutoff_rna=0.25,
 )
 peak2gene_fig = plot_peak2gene_heatmap(links)
+
+group_fig = plot_peak2gene_group_heatmap(
+    atac_adata,
+    group_by="Clusters",
+    cor_cutoff=0.45,
+    fdr_cutoff=1e-4,
+    k=25,
+    label_genes=3,
+)
+# 保存画图矩阵，同时保留完整排序矩阵用于二次分析
+group_matrices = plot_peak2gene_group_heatmap(
+    atac_adata,
+    group_by="Clusters",
+    k=25,
+    label_genes=3,
+    return_matrices=True,
+)
+group_bundle = atac_adata.uns["peak2gene_group_heatmap"]
 
 add_co_accessibility(
     atac_adata,
@@ -981,7 +1000,22 @@ browser_both = plot_browser_track(
 ```
 
 脚本生成过滤后的 `co_accessibility.csv`、`peak2gene_links.csv`、browser track、
-peak-to-gene heatmap、`co2p2g_atac.h5ad` 和 `co2p2g_manifest.json`。
+peak-to-gene heatmap、ArchR 风格 group heatmap、`co2p2g_atac.h5ad` 和
+`co2p2g_manifest.json`。
+
+`plot_peak2gene_group_heatmap()` 的默认 `label_genes=3` 会在每个 KMeans
+block 的独立 “Primary genes” 列展示主要 gene。选择规则为 block 内
+`n_links` 降序、最高 correlation 降序、gene 名自然排序；hover 可查看代表
+peak、link 数与 correlation。`return_matrices=True` 返回完整排序矩阵及
+`gene_labels` DataFrame；默认绘图会在 `adata.uns["peak2gene_group_heatmap"]`
+保存实际显示的降采样矩阵，可直接写入并重新读取 H5AD。
+
+| Group heatmap 保存项 | 内容 |
+|---|---|
+| `ATAC` / `RNA` | 实际显示的 ATAC、RNA 行 z-score 矩阵 |
+| `kmeans_id` | 与矩阵行对应的 KMeans block |
+| `column_groups` / `group_names` | 与矩阵列对应的 metacell 分组 |
+| `block_gene*` | block 的主要 gene、link 数、最高 correlation、代表 peak 与 FDR |
 
 ![Co-accessibility browser track](docs/assets/atac-coaccessibility-browser.png)
 
@@ -1003,6 +1037,8 @@ Peak2GeneLinkage loops；可使用 `loops="both"` 同时显示两类 loop。*
 | 使用 LSI 维度 | 30 |
 | Co-accessibility 输出 | [co_accessibility.csv](output/atac/co2p2g/co_accessibility.csv) |
 | Peak2Gene 输出 | [peak2gene_links.csv](output/atac/co2p2g/peak2gene_links.csv) |
+| Group heatmap 矩阵 | [peak2gene_group_heatmap_matrices.npz](output/atac/co2p2g/peak2gene_group_heatmap_matrices.npz) |
+| Group heatmap gene 表 | [peak2gene_group_heatmap_gene_labels.csv](output/atac/co2p2g/peak2gene_group_heatmap_gene_labels.csv) |
 | 运行汇总 | [co2p2g_manifest.json](output/atac/co2p2g/co2p2g_manifest.json) |
 
 ### 9.3 Positive TF-Regulator
@@ -1236,7 +1272,7 @@ apply_plotly_theme(fig, base_size=10, grid=False)
 |---|---|
 | IO | `read_10x_atac`、`process_10x_atac`、`validate_atac_adata`、`save`、`export_stats` |
 | 视图 | `SingleCellView`、`CellSelection` |
-| 绘图 | `plot_embedding`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_dot`、`plot_matrix`、`plot_violin`、`plot_groups`、`marker_heatmap`、`plot_marker_heatmap`、`plot_enrich_heatmap`、`plot_enrichment_scatter`、`plot_motif_enrich_heatmap`、`plot_peak2gene_heatmap`、`plot_tf_regulators`、`plot_var_deviations`、`plot_track`、`plot_browser_track`、`plot_fragment_sizes`、`plot_tss_enrichment`、`plot_sequence_logo` |
+| 绘图 | `plot_embedding`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_dot`、`plot_matrix`、`plot_violin`、`plot_groups`、`marker_heatmap`、`plot_marker_heatmap`、`plot_enrich_heatmap`、`plot_enrichment_scatter`、`plot_motif_enrich_heatmap`、`plot_peak2gene_heatmap`、`plot_peak2gene_group_heatmap`、`plot_tf_regulators`、`plot_var_deviations`、`plot_track`、`plot_browser_track`、`plot_fragment_sizes`、`plot_tss_enrichment`、`plot_sequence_logo` |
 | 统计 | `run_test`、`pairwise_tests`、`StatResult` |
 | 差异分析 | `get_marker_features`、`get_marker_genes` |
 | 矩阵 | `add_gene_score_matrix`、`get_gene_scores`、`get_gene_names`、`get_gene_indices`、`color_by_gene_score`、`add_impute_weights`、`get_impute_weights`、`impute_matrix`、`impute_gene_scores`、`add_tile_matrix` |

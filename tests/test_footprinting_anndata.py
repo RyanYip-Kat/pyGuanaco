@@ -546,6 +546,27 @@ def test_peak2gene_links_use_gtf_and_gene_anndata(motif_dataset):
     assert {"VarQATAC", "VarQRNA", "TStat", "Pval"}.issubset(reloaded_links)
 
 
+def test_peak2gene_links_store_metacell_group_membership(motif_dataset):
+    adata, gene_adata, _, gtf = motif_dataset
+    attach_gene_annotation(adata, gtf)
+
+    add_peak2gene_links(
+        adata,
+        gene_adata=gene_adata,
+        gtf_path=str(gtf),
+        groupby="micro_group",
+        max_dist=30,
+        force=True,
+        verbose=False,
+    )
+
+    offsets = adata.uns["peak2gene_links_group_offsets"]
+    cells = adata.uns["peak2gene_links_group_cells"]
+    assert offsets.tolist() == [0, 2, 4, 6, 8]
+    assert cells.tolist() == list(range(8))
+    assert len(offsets) - 1 == adata.uns["peak2gene_links_params"]["n_groups"]
+
+
 def test_get_peak2gene_links_applies_archr_filters_and_returns_loops(motif_dataset):
     adata, _, _, _ = motif_dataset
     adata.uns["peak2gene_links"] = pd.DataFrame(

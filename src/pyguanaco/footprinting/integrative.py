@@ -157,6 +157,23 @@ def add_peak2gene_links(
         raise ValidationError(
             "Peak-to-gene correlation requires at least three cell groups"
         )
+    group_cell_parts: list[np.ndarray] = []
+    group_offsets = [0]
+    for group in groups:
+        mapped_cells = common_cell_indices[
+            np.asarray(group, dtype=np.int64)
+        ]
+        group_cell_parts.append(mapped_cells)
+        group_offsets.append(
+            group_offsets[-1] + int(mapped_cells.size)
+        )
+    adata.uns["peak2gene_links_group_offsets"] = np.asarray(
+        group_offsets,
+        dtype=np.int32,
+    )
+    adata.uns["peak2gene_links_group_cells"] = np.concatenate(
+        group_cell_parts
+    ).astype(np.int32)
 
     coordinates = get_peak_coordinates(adata)
     chroms = coordinates["chrom"].astype(str).to_numpy()

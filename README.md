@@ -377,7 +377,29 @@ p2g_loops = get_peak2gene_links(
 
 脚本输出过滤后的 `co_accessibility.csv`、`peak2gene_links.csv`、更新 H5AD、
 `co2p2g_manifest.json`，以及 co-accessibility、peak-to-gene 和联合 browser
-track 图与 peak-to-gene heatmap。
+track 图与 peak-to-gene heatmap。ArchR 风格 group heatmap 还会同步写出
+`peak2gene_group_heatmap_matrices.npz` 与
+`peak2gene_group_heatmap_gene_labels.csv`：
+
+```python
+from pyguanaco import plot_peak2gene_group_heatmap
+
+fig = plot_peak2gene_group_heatmap(
+    atac_adata,
+    group_by="Clusters",
+    k=25,
+    label_genes=3,  # 每个 KMeans block 标出主要 gene
+)
+
+# 实际绘图矩阵、分组和 block→gene 映射已保存在 adata.uns
+bundle = atac_adata.uns["peak2gene_group_heatmap"]
+```
+
+输出
+[`peak2gene_group_heatmap_matrices.npz`](output/atac/co2p2g/peak2gene_group_heatmap_matrices.npz)
+包含实际绘制的 `ATAC`、`RNA`、`kmeans_id`、`column_groups`、`group_names`
+以及 block gene 注释；H5AD 的 `uns["peak2gene_group_heatmap"]` 保存同一组
+内容，便于重新载入和二次绘图。
 
 ![Co-accessibility 与 peak-to-gene browser tracks](docs/assets/atac-co2p2g-combined.png)
 
@@ -407,6 +429,19 @@ Peak2GeneLinkage 分别在独立 loop 子轨道绘制，使用 ArchR 风格全�
 
 *图：过滤后的 peak-to-gene links 相关性热图；用于检查位点-基因连接的强度
 分布和显著 link 汇总。*
+
+![ArchR-aligned peak-to-gene group heatmap](output/atac/co2p2g/figures/peak2gene_group_heatmap.png)
+
+*图：ArchR 对齐的 `plotPeak2GeneHeatmap`。ATAC 与 RNA 矩阵按 KMeans block
+排序，顶部颜色条表示 metacell 的 cluster 分组；右侧 “Primary genes” 列按
+block 展示 `label_genes` 个主要 gene（默认 3 个），用于直接读取 peak→gene
+映射关系。*
+
+| Group heatmap 产物 | 内容 |
+|---|---|
+| [`figures/peak2gene_group_heatmap.png`](output/atac/co2p2g/figures/peak2gene_group_heatmap.png) | 带主要 gene 标注的 ArchR 风格热图 |
+| [`peak2gene_group_heatmap_matrices.npz`](output/atac/co2p2g/peak2gene_group_heatmap_matrices.npz) | 实际显示矩阵、分组、KMeans block 与 gene 注释数组 |
+| [`peak2gene_group_heatmap_gene_labels.csv`](output/atac/co2p2g/peak2gene_group_heatmap_gene_labels.csv) | 每个 block 的主要 gene、link 数、最高 correlation、代表 peak 与 FDR |
 
 ### GeneScoreMatrix、MAGIC 与 peak→gene 注释
 

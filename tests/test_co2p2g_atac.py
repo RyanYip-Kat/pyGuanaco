@@ -137,12 +137,15 @@ def test_co2p2g_script_runs_end_to_end(tmp_path):
     assert json.loads(manifest_path.read_text(encoding="utf-8"))["status"] == "success"
     assert (output_dir / "co_accessibility.csv").exists()
     assert (output_dir / "peak2gene_links.csv").exists()
+    assert (output_dir / "peak2gene_group_heatmap_matrices.npz").exists()
+    assert (output_dir / "peak2gene_group_heatmap_gene_labels.csv").exists()
     assert (output_dir / "co2p2g_atac.h5ad").exists()
     for figure_name in (
         "coaccessibility_browser_track.html",
         "peak2gene_browser_track.html",
         "combined_browser_track.html",
         "peak2gene_heatmap.html",
+        "peak2gene_group_heatmap.html",
     ):
         path = output_dir / "figures" / figure_name
         assert path.exists() and path.stat().st_size > 0
@@ -150,6 +153,23 @@ def test_co2p2g_script_runs_end_to_end(tmp_path):
     saved = ad.read_h5ad(output_dir / "co2p2g_atac.h5ad")
     assert "co_accessibility" in saved.uns
     assert "peak2gene_links" in saved.uns
+    assert "peak2gene_group_heatmap" in saved.uns
+    matrix_bundle = np.load(
+        output_dir / "peak2gene_group_heatmap_matrices.npz"
+    )
+    assert {"ATAC", "RNA", "kmeans_id", "column_groups"} <= set(
+        matrix_bundle.files
+    )
+    assert matrix_bundle["ATAC"].shape == matrix_bundle["RNA"].shape
+    assert manifest["figures"]["peak2gene_group_heatmap"] == (
+        "figures/peak2gene_group_heatmap.html"
+    )
+    assert manifest["tables"]["peak2gene_group_heatmap_matrices"] == (
+        "peak2gene_group_heatmap_matrices.npz"
+    )
+    assert manifest["tables"]["peak2gene_group_heatmap_gene_labels"] == (
+        "peak2gene_group_heatmap_gene_labels.csv"
+    )
 
 
 def test_co2p2g_locus_selection_includes_peak_and_gene_anchors(tmp_path):

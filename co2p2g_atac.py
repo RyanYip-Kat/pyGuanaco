@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import anndata as ad
+import numpy as np
 import pandas as pd
 
 from pyguanaco import (
@@ -19,6 +20,7 @@ from pyguanaco import (
     get_co_accessibility,
     get_peak2gene_links,
     plot_browser_track,
+    plot_peak2gene_group_heatmap,
     plot_peak2gene_heatmap,
     save,
 )
@@ -78,6 +80,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--peak2gene-fdr-cutoff", type=float, default=1e-4)
     parser.add_argument("--var-cutoff-atac", type=float, default=0.25)
     parser.add_argument("--var-cutoff-rna", type=float, default=0.25)
+    parser.add_argument("--heatmap-k", type=int, default=25)
+    parser.add_argument("--heatmap-n-plot", type=int, default=25_000)
+    parser.add_argument(
+        "--heatmap-genes-per-block",
+        type=int,
+        default=3,
+        help="Gene names shown per KMeans block in the group heatmap",
+    )
     parser.add_argument("--prediction-cutoff", type=float, default=0.4)
     parser.add_argument("--scale-to", type=float, default=10_000.0)
     parser.add_argument("--browser-min-cells", type=int, default=25)
@@ -120,6 +130,9 @@ def run_co2p2g(
     peak2gene_fdr_cutoff: float | None = 1e-4,
     var_cutoff_atac: float | None = 0.25,
     var_cutoff_rna: float | None = 0.25,
+    heatmap_k: int = 25,
+    heatmap_n_plot: int = 25_000,
+    heatmap_genes_per_block: int = 3,
     prediction_cutoff: float = 0.4,
     scale_to: float = 10_000.0,
     browser_min_cells: int = 25,
@@ -143,6 +156,8 @@ def run_co2p2g(
         raise ValueError("figure_format must be 'png', 'svg', 'pdf', or 'html'")
     if flank < 1:
         raise ValueError("flank must be positive")
+    if heatmap_genes_per_block < 0:
+        raise ValueError("heatmap_genes_per_block must be non-negative")
     output_dir.mkdir(parents=True, exist_ok=True)
     figure_dir.mkdir(parents=True, exist_ok=True)
     if verbose:
@@ -216,6 +231,35 @@ def run_co2p2g(
     p2g_path = output_dir / "peak2gene_links.csv"
     co_loops.to_csv(co_path, index=False)
     p2g_loops.to_csv(p2g_path, index=False)
+    warnings_list: list[str] = []
+    group_heatmap_figure = None
+    if not p2g_filtered.empty:
+        try:
+            group_heatmap_figure = plot_peak2gene_group_heatmap(
+                adata,
+                group_by=(
+                    group_by
+                    if group_by is not None and group_by in adata.obs
+                    else None
+                ),
+                cor_cutoff=peak2gene_cor_cutoff,
+                fdr_cutoff=peak2gene_fdr_cutoff,
+                var_cutoff_atac=var_cutoff_atac,
+                var_cutoff_rna=var_cutoff_rna,
+                k=heatmap_k,
+                n_plot=heatmap_n_plot,
+                label_genes=heatmap_genes_per_block,
+                seed=seed,
+            )
+        except ValueError as error:
+            warnings_list.append(
+                f"ArchR-style peak2gene heatmap skipped: {error}"
+            )
+    else:
+        warnings_list.append(
+            "ArchR-style peak2gene heatmap skipped because no links "
+            "passed the cutoffs"
+        )
     adata.uns["co_accessibility"] = co_filtered.to_dict(orient="list")
     adata.uns["peak2gene_links"] = p2g_filtered.to_dict(orient="list")
 
@@ -227,7 +271,6 @@ def run_co2p2g(
         co_loops=co_loops,
         flank=flank,
     )
-    warnings_list: list[str] = []
     plot_summary: list[str] = []
     if include_bulk_track:
         fragments = adata.uns.get("fragments_path")
@@ -312,6 +355,25 @@ def run_co2p2g(
         warnings_list.append(
             "peak2gene heatmap skipped because no links passed the cutoffs"
         )
+    if group_heatmap_figure is not None:
+        relative = Path("figures") / f"peak2gene_group_heatmap.{figure_format}"
+        save(group_heatmap_figure, output_dir / relative, format=figure_format)
+        figures["peak2gene_group_heatmap"] = relative.as_posix()
+        group_bundle = adata.uns.get("peak2gene_group_heatmap")
+        if isinstance(group_bundle, dict):
+            tables = _save_group_heatmap_artifacts(
+                output_dir,
+                group_bundle,
+            )
+        else:
+            tables = {}
+    else:
+        tables = {}
+    tables = {
+        "co_accessibility": co_path.name,
+        "peak2gene_links": p2g_path.name,
+        **tables,
+    }
 
     final_h5ad = output_dir / "co2p2g_atac.h5ad"
     if verbose:
@@ -343,10 +405,7 @@ def run_co2p2g(
             "var_cutoff_rna": var_cutoff_rna,
             "params": _json_safe(adata.uns.get("peak2gene_links_params", {})),
         },
-        "tables": {
-            "co_accessibility": co_path.name,
-            "peak2gene_links": p2g_path.name,
-        },
+        "tables": tables,
         "figures": figures,
         "warnings": warnings_list,
     }
@@ -469,6 +528,55 @@ def _json_safe(value: Any) -> Any:
     return value
 
 
+def _save_group_heatmap_artifacts(
+    output_dir: Path,
+    bundle: dict[str, Any],
+) -> dict[str, str]:
+    matrix_path = output_dir / "peak2gene_group_heatmap_matrices.npz"
+    serializable: dict[str, np.ndarray] = {}
+    for key, value in bundle.items():
+        array = np.asarray(value)
+        if array.dtype.kind == "O":
+            array = array.astype(str)
+        serializable[str(key)] = array
+    np.savez_compressed(matrix_path, **serializable)
+
+    labels_path = output_dir / "peak2gene_group_heatmap_gene_labels.csv"
+    labels = pd.DataFrame(
+        {
+            "cluster": np.asarray(
+                bundle.get("block_gene_cluster", []),
+                dtype=np.int32,
+            ),
+            "gene": np.asarray(
+                bundle.get("block_gene", []),
+                dtype=str,
+            ),
+            "n_links": np.asarray(
+                bundle.get("block_gene_n_links", []),
+                dtype=np.int32,
+            ),
+            "max_correlation": np.asarray(
+                bundle.get("block_gene_max_correlation", []),
+                dtype=np.float64,
+            ),
+            "peakName": np.asarray(
+                bundle.get("block_gene_peakName", []),
+                dtype=str,
+            ),
+            "FDR": np.asarray(
+                bundle.get("block_gene_FDR", []),
+                dtype=np.float64,
+            ),
+        }
+    )
+    labels.to_csv(labels_path, index=False)
+    return {
+        "peak2gene_group_heatmap_matrices": matrix_path.name,
+        "peak2gene_group_heatmap_gene_labels": labels_path.name,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     run_co2p2g(
@@ -490,6 +598,9 @@ def main(argv: list[str] | None = None) -> int:
         peak2gene_fdr_cutoff=args.peak2gene_fdr_cutoff,
         var_cutoff_atac=args.var_cutoff_atac,
         var_cutoff_rna=args.var_cutoff_rna,
+        heatmap_k=args.heatmap_k,
+        heatmap_n_plot=args.heatmap_n_plot,
+        heatmap_genes_per_block=args.heatmap_genes_per_block,
         prediction_cutoff=args.prediction_cutoff,
         scale_to=args.scale_to,
         browser_min_cells=args.browser_min_cells,

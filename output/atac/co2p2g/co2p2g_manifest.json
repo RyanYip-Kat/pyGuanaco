@@ -1,6 +1,6 @@
 {
   "status": "success",
-  "runtime_seconds": 111.855,
+  "runtime_seconds": 126.085,
   "input": "/home/ye/Work/Python/pyGuanaco/output/atac/pipeline/pipeline_atac.h5ad",
   "h5ad": "co2p2g_atac.h5ad",
   "selected_locus": {
@@ -119,13 +119,16 @@
   },
   "tables": {
     "co_accessibility": "co_accessibility.csv",
-    "peak2gene_links": "peak2gene_links.csv"
+    "peak2gene_links": "peak2gene_links.csv",
+    "peak2gene_group_heatmap_matrices": "peak2gene_group_heatmap_matrices.npz",
+    "peak2gene_group_heatmap_gene_labels": "peak2gene_group_heatmap_gene_labels.csv"
   },
   "figures": {
     "coaccessibility_browser_track": "figures/coaccessibility_browser_track.png",
     "peak2gene_browser_track": "figures/peak2gene_browser_track.png",
     "combined_browser_track": "figures/combined_browser_track.png",
-    "peak2gene_heatmap": "figures/peak2gene_heatmap.png"
+    "peak2gene_heatmap": "figures/peak2gene_heatmap.png",
+    "peak2gene_group_heatmap": "figures/peak2gene_group_heatmap.png"
   },
   "warnings": []
 }
