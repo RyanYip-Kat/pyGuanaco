@@ -49,8 +49,10 @@ def add_gene_integration_matrix(
     RNA counts are normalized to ``scale_to`` and log-transformed. Variable
     genes are selected on the RNA/ATAC overlap, CCA creates joint canonical
     coordinates, mutual-kNN anchors transfer cell identity and group labels,
-    and anchor-weighted RNA log-normalized expression is stored directly in
-    ``atac_adata.obsm[matrix_name]``, matching ArchR's transferred RNA data.
+    and anchor-weighted RNA log-normalized expression is converted back with
+    ``expm1`` and normalized per ATAC cell to ``scale_to``. The resulting
+    ArchR-style ``NormCounts`` matrix is stored in
+    ``atac_adata.obsm[matrix_name]``.
     """
     if not isinstance(atac_adata, ad.AnnData):
         raise TypeError("atac_adata must be an AnnData object")
@@ -227,12 +229,16 @@ def add_gene_integration_matrix(
             rna_log_output[rna_indices, :],
             dtype=np.float64,
         )
-        predicted = sparse.csr_matrix(
+        predicted_log = sparse.csr_matrix(
             anchor_weights @ rna_reference,
             dtype=np.float64,
         )
-        predicted.sum_duplicates()
-        predicted.eliminate_zeros()
+        predicted_log.sum_duplicates()
+        predicted_log.eliminate_zeros()
+        predicted = _back_transform_and_normalize_transfer(
+            predicted_log,
+            scale_to=float(scale_to),
+        )
         coordinates = predicted.tocoo()
         if coordinates.nnz:
             matrix_rows.append(atac_indices[coordinates.row])
@@ -284,7 +290,7 @@ def add_gene_integration_matrix(
         "td": int(td),
         "scale_to": float(scale_to),
         "rna_normalization": "LogNormalize",
-        "output_space": "log1p",
+        "output_space": "norm_counts",
         "seed": int(seed),
         "n_components": int(n_components),
         "k_anchor": int(k_anchor),
@@ -381,6 +387,31 @@ def _normalize_rna_log(
     )
     normalized = sparse.csr_matrix(sparse.diags(factors) @ counts)
     normalized.data = np.log1p(normalized.data)
+    return normalized
+
+
+def _back_transform_and_normalize_transfer(
+    predicted_log: sparse.csr_matrix,
+    *,
+    scale_to: float,
+) -> sparse.csr_matrix:
+    """Match ArchR's expm1 back-transform and column normalization.
+
+    ArchR transfers reference RNA data in log-normalized space, converts the
+    result back to counts with ``exp(x) - 1``, and calls ``.normalizeCols``
+    before storing the matrix as ``NormCounts``.
+    """
+    counts = sparse.csr_matrix(predicted_log, dtype=np.float64, copy=True)
+    counts.data = np.expm1(np.maximum(counts.data, 0.0))
+    totals = np.asarray(counts.sum(axis=1)).ravel().astype(np.float64)
+    factors = np.divide(
+        float(scale_to),
+        totals,
+        out=np.zeros_like(totals, dtype=np.float64),
+        where=totals > 0,
+    )
+    normalized = sparse.csr_matrix(sparse.diags(factors) @ counts)
+    normalized.eliminate_zeros()
     return normalized
 
 

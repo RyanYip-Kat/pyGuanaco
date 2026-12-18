@@ -341,6 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--batch-column",
+        "--batch_column",
         default="sample",
         help=(
             "Observation column containing batch labels for Harmony "

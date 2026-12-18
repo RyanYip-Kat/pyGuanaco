@@ -120,10 +120,10 @@ def test_add_gene_integration_matrix_recovers_groups_and_stores_matrix(
         ["A"] * 4 + ["B"] * 4 + ["C"] * 4
     )
     assert np.all(matrix.data >= 0)
-    assert np.all(matrix.data < 20)
-    assert not np.allclose(
+    assert np.allclose(
         np.asarray(matrix.sum(axis=1)).ravel(),
         10_000,
+        rtol=1e-5,
     )
     rna_group = dict(zip(rna.obs_names.astype(str), rna.obs["agg"].astype(str)))
     predicted_source_group = [
@@ -148,6 +148,8 @@ def test_add_gene_integration_matrix_recovers_groups_and_stores_matrix(
     assert params["n_output_genes"] == 8
     assert params["use_matrix"] == "GeneScoreMatrix"
     assert params["seed"] == 1
+    assert params["rna_normalization"] == "LogNormalize"
+    assert params["output_space"] == "norm_counts"
     assert "td" in params
     assert group_component == [0, 0, 1, 1, 2, 2]
 

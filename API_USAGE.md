@@ -730,9 +730,11 @@ markers = get_gene_integration_matrix(
 4. 两个模态分别按基因 z-score，CCA 通过细胞交叉矩阵 SVD 得到共享坐标。
 5. 互近邻锚点按排名一致性过滤；每个 ATAC 细胞按锚点权重转移 RNA 细胞、
    细胞类型和完整交集基因表达。
-6. 转移后的 RNA `LogNormalize` 表达直接保存到 `GeneIntegrationMatrix`，与
-   ArchR `TransferData(..., refdata=RNA.data)` 的输出空间一致；不会再执行
-   `expm1` 或第二次逐细胞归一化。
+6. 参照 ArchR `addGeneIntegrationMatrix()` 的收尾步骤，将锚点加权后的
+   `LogNormalize` 预测值用 `expm1` 还原为计数尺度，再按每个 ATAC 细胞
+   归一化到 `scale_to=10,000`，以 `NormCounts` 空间保存到
+   `GeneIntegrationMatrix`。`uns["GeneIntegrationMatrix_params"]["output_space"]`
+   记录为 `"norm_counts"`。
 
 `group_list` 使用 ArchR 的 `{"ATAC": ..., "RNA": ...}` 结构；成员可以是细胞名，
 也可以是 `group_atac` / `group_rna` 中的分组标签。约束整合时每个 ATAC 细胞
@@ -740,7 +742,7 @@ markers = get_gene_integration_matrix(
 
 | 字段 | 内容 |
 |---|---|
-| `obsm[matrix_name]` | sparse CSR cells × genes 的预测表达 |
+| `obsm[matrix_name]` | sparse CSR cells × genes 的 ArchR 对齐 `NormCounts` 预测表达 |
 | `uns[f"{matrix_name}_names"]` | 与 `obsm` 列对齐的全部过滤后 RNA/ATAC 交集基因 |
 | `uns[f"{matrix_name}_gene_ids"]` | RNA `var` 中的基因 ID（缺失时回退为基因名） |
 | `uns[f"{matrix_name}_params"]` | `method`、CCA 维度、锚点 k、MAGIC `td`、block 数和种子 |

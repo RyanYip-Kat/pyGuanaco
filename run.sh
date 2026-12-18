@@ -16,7 +16,7 @@ python process_10x_atac_aggr.py --qc-dir output/atac_aggr/qc --run-qc --qc-threa
   --input testdata/atac/UVR_aggr_atac.h5ad \
   --output-dir output/atac_aggr/pipeline \
   --run-harmony \
-  --batch_column sample \
+  --batch-column sample \
   --motif-panel all \
   --top-n-markers 24 \
   --threads 16 \

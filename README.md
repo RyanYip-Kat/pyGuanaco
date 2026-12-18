@@ -536,13 +536,15 @@ add_gene_integration_matrix(
 RNA 使用 `layers["counts"]` 做 CP10k + `log1p`（不会误用已经缩放的 `X`），
 在 RNA/ATAC 交集上选择高变基因，分别标准化 ATAC GeneScore 与 RNA 后执行
 CCA。互近邻锚点经邻域一致性过滤后，按权重转移 RNA 细胞名、细胞类型与表达
-谱。输出支持 `group_list` 约束匹配，并按交集基因顺序保存：
+谱。与 ArchR 相同，先在对数空间完成锚点加权，再用 `expm1` 还原并按每个
+ATAC 细胞归一化到 `scale_to=10,000`，最终保存为 `NormCounts` 空间。
+输出支持 `group_list` 约束匹配，并按交集基因顺序保存：
 
 | 字段 | 内容 |
 |---|---|
-| `obsm["GeneIntegrationMatrix"]` | 稀疏 cells × genes，RNA `LogNormalize` 空间中的 anchor 加权预测表达 |
+| `obsm["GeneIntegrationMatrix"]` | 稀疏 cells × genes，ArchR 对齐的 `NormCounts` 空间预测表达 |
 | `uns["GeneIntegrationMatrix_names"]` | 与矩阵列对齐的、过滤后 GeneScoreMatrix 与 RNA `var_names` 的全部交集基因 |
-| `uns["GeneIntegrationMatrix_params"]` | CCA、HVG、MAGIC、block 与随机种子参数 |
+| `uns["GeneIntegrationMatrix_params"]` | CCA、HVG、MAGIC、block、归一化空间与随机种子参数 |
 | `obs["predictedCell"]` | 权重最高的 scRNA 参考细胞 |
 | `obs["predictedGroup"]` / `obs["predictedScore"]` | 加权细胞类型与置信度 |
 

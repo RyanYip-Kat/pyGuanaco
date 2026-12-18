@@ -420,6 +420,12 @@ def test_pipeline_atac_cli_accepts_harmony_options():
     assert args.run_harmony is True
     assert args.batch_column == "donor"
 
+    underscored = pipeline_atac.build_parser().parse_args(
+        ["--run-harmony", "--batch_column", "donor"]
+    )
+    assert underscored.run_harmony is True
+    assert underscored.batch_column == "donor"
+
 
 def test_pipeline_atac_ensure_lsi_umap_recomputes_only_when_forced(
     merged_pipeline_inputs,
