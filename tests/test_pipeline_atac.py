@@ -5,6 +5,7 @@ import anndata as ad
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from scipy import sparse
 
 import pipeline_atac
 
@@ -205,6 +206,76 @@ def test_subset_marker_result_preserves_requested_group_order():
 
     assert subset["features"]["name"].tolist() == ["F2", "F0"]
     assert subset["assays"]["Mean"].tolist() == [[5.0, 6.0], [1.0, 2.0]]
+
+
+def test_ensure_gene_score_matrix_rebuilds_legacy_unfiltered_matrix():
+    adata = ad.AnnData(
+        X=np.ones((3, 2), dtype=np.float32),
+        obs=pd.DataFrame(index=["c1", "c2", "c3"]),
+        var=pd.DataFrame(
+            {
+                "chrom": ["chr1", "chr1"],
+                "start": [100, 500],
+                "end": [200, 600],
+            },
+            index=["p1", "p2"],
+        ),
+    )
+    adata.obsm["GeneScoreMatrix"] = sparse.csr_matrix(
+        np.ones((3, 3), dtype=np.float32)
+    )
+    adata.uns["GeneScoreMatrix_names"] = np.asarray(["G1", "G2", "GP"])
+    adata.uns["GeneScoreMatrix_params"] = {
+        "method": "legacy",
+        "n_genes": 3,
+    }
+    adata.uns["gene_annotation"] = pd.DataFrame(
+        [
+            {
+                "gene_id": "ENSG_G1",
+                "gene_name": "G1",
+                "gene_type": "protein_coding",
+                "chrom": "chr1",
+                "start": 100,
+                "end": 600,
+                "strand": "+",
+                "tss": 100,
+            },
+            {
+                "gene_id": "ENSG_G2",
+                "gene_name": "G2",
+                "gene_type": "lncRNA",
+                "chrom": "chr1",
+                "start": 300,
+                "end": 800,
+                "strand": "-",
+                "tss": 799,
+            },
+            {
+                "gene_id": "ENSG_GP",
+                "gene_name": "GP",
+                "gene_type": "processed_pseudogene",
+                "chrom": "chr1",
+                "start": 300,
+                "end": 800,
+                "strand": "+",
+                "tss": 300,
+            },
+        ]
+    )
+
+    rebuilt = pipeline_atac._ensure_gene_score_matrix(
+        adata,
+        threads=1,
+    )
+
+    assert rebuilt is True
+    assert adata.obsm["GeneScoreMatrix"].shape == (3, 2)
+    assert adata.uns["GeneScoreMatrix_names"].tolist() == ["G1", "G2"]
+    assert adata.uns["GeneScoreMatrix_params"]["gene_types"] == [
+        "protein_coding",
+        "lncRNA",
+    ]
 
 
 def test_pipeline_integration_stage_skips_when_rna_input_is_missing(tmp_path):

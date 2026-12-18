@@ -1,5 +1,6 @@
-import math
 import gzip
+import math
+import subprocess
 
 import anndata as ad
 import numpy as np
@@ -156,6 +157,217 @@ def test_gene_score_matrix_uses_distance_weights_and_roundtrips(
         reloaded.obsm["GeneScoreMatrix"].toarray(),
         expected,
     )
+
+
+def test_gene_score_matrix_filters_and_deduplicates_archr_gene_universe():
+    adata = ad.AnnData(
+        X=sparse.csr_matrix(np.ones((3, 3), dtype=np.float32)),
+        obs=pd.DataFrame(index=["c1", "c2", "c3"]),
+        var=pd.DataFrame(
+            {
+                "chrom": ["chr1", "chr1", "chr1"],
+                "start": [100, 500, 1000],
+                "end": [200, 600, 1100],
+            },
+            index=["p1", "p2", "p3"],
+        ),
+    )
+    adata.uns["gene_annotation"] = pd.DataFrame(
+        [
+            {
+                "gene_id": "ENSG_G1",
+                "gene_name": "G1",
+                "gene_type": "protein_coding",
+                "chrom": "chr1",
+                "start": 100,
+                "end": 600,
+                "strand": "+",
+                "tss": 100,
+            },
+            {
+                "gene_id": "ENSG_G1_DUP",
+                "gene_name": "G1",
+                "gene_type": "lncRNA",
+                "chrom": "chr1",
+                "start": 100,
+                "end": 1000,
+                "strand": "+",
+                "tss": 100,
+            },
+            {
+                "gene_id": "ENSG_G2",
+                "gene_name": "G2",
+                "gene_type": "lncRNA",
+                "chrom": "chr1",
+                "start": 500,
+                "end": 1100,
+                "strand": "-",
+                "tss": 1099,
+            },
+            {
+                "gene_id": "ENSG_PSEUDO",
+                "gene_name": "GP",
+                "gene_type": "processed_pseudogene",
+                "chrom": "chr1",
+                "start": 100,
+                "end": 500,
+                "strand": "+",
+                "tss": 100,
+            },
+            {
+                "gene_id": "ENSG_MT",
+                "gene_name": "GMT",
+                "gene_type": "protein_coding",
+                "chrom": "chrM",
+                "start": 100,
+                "end": 500,
+                "strand": "+",
+                "tss": 100,
+            },
+            {
+                "gene_id": "ENSG_Y",
+                "gene_name": "GY",
+                "gene_type": "protein_coding",
+                "chrom": "chrY",
+                "start": 100,
+                "end": 500,
+                "strand": "+",
+                "tss": 100,
+            },
+        ]
+    )
+
+    add_gene_score_matrix(
+        adata,
+        use_matrix="X",
+        max_dist=200,
+        distance_decay=100,
+        force=True,
+    )
+
+    assert get_gene_names(adata) == ["G1", "G2"]
+    assert adata.uns["GeneScoreMatrix_gene_ids"].tolist() == [
+        "ENSG_G1",
+        "ENSG_G2",
+    ]
+    params = adata.uns["GeneScoreMatrix_params"]
+    assert params["gene_types"] == ["protein_coding", "lncRNA"]
+    assert params["excluded_chromosomes"] == ["chrM", "chrY"]
+    assert params["n_duplicate_symbols_removed"] == 1
+
+
+def test_gene_score_matrix_matches_archr_fragment_tile_model(tmp_path):
+    fragments = tmp_path / "fragments.tsv.gz"
+    with gzip.open(fragments, "wt", encoding="utf-8") as handle:
+        for _ in range(3):
+            handle.write("chr1\t500\t600\tc0\t1\n")
+        handle.write("chr1\t21000\t21100\tc0\t1\n")
+
+    adata = ad.AnnData(
+        X=sparse.csr_matrix(np.zeros((3, 1), dtype=np.float32)),
+        obs=pd.DataFrame(index=["c0", "c1", "c2"]),
+        var=pd.DataFrame(
+            {
+                "chrom": ["chr1"],
+                "start": [0],
+                "end": [100],
+            },
+            index=["p1"],
+        ),
+    )
+    adata.uns["fragments_path"] = str(fragments)
+    adata.uns["gene_annotation"] = pd.DataFrame(
+        [
+            {
+                "gene_id": "ENSG_G1",
+                "gene_name": "G1",
+                "gene_type": "protein_coding",
+                "chrom": "chr1",
+                "start": 1000,
+                "end": 2000,
+                "strand": "+",
+                "tss": 1000,
+            },
+            {
+                "gene_id": "ENSG_G2",
+                "gene_name": "G2",
+                "gene_type": "lncRNA",
+                "chrom": "chr1",
+                "start": 20000,
+                "end": 30000,
+                "strand": "+",
+                "tss": 20000,
+            },
+        ]
+    )
+
+    add_gene_score_matrix(
+        adata,
+        use_matrix="X",
+        fragments_path=fragments,
+        force=True,
+    )
+
+    matrix = adata.obsm["GeneScoreMatrix"].toarray()
+    assert matrix.shape == (3, 2)
+    assert matrix[0] == pytest.approx([8070.17543859649, 1929.82456140351])
+    assert np.allclose(matrix[1:], 0.0)
+    params = adata.uns["GeneScoreMatrix_params"]
+    assert params["method"] == "archr_fragments"
+    assert params["tile_size"] == 500
+    assert params["ceiling"] == 4
+    assert params["gene_upstream"] == 5000
+    assert params["scale_to"] == pytest.approx(10_000.0)
+
+
+def test_gene_score_matrix_reads_tabix_indexed_fragments(tmp_path):
+    plain = tmp_path / "fragments.tsv"
+    plain.write_text(
+        "chr1\t500\t600\tc0\t1\n"
+        "chr1\t500\t600\tc0\t1\n"
+        "chr1\t500\t600\tc0\t1\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["bgzip", "-f", str(plain)], check=True)
+    indexed = tmp_path / "fragments.tsv.gz"
+    subprocess.run(["tabix", "-p", "bed", str(indexed)], check=True)
+
+    adata = ad.AnnData(
+        X=sparse.csr_matrix(np.zeros((2, 1), dtype=np.float32)),
+        obs=pd.DataFrame(index=["c0", "c1"]),
+        var=pd.DataFrame(
+            {"chrom": ["chr1"], "start": [0], "end": [100]},
+            index=["p1"],
+        ),
+    )
+    adata.uns["gene_annotation"] = pd.DataFrame(
+        [
+            {
+                "gene_id": "ENSG_G1",
+                "gene_name": "G1",
+                "gene_type": "protein_coding",
+                "chrom": "chr1",
+                "start": 1000,
+                "end": 2000,
+                "strand": "+",
+                "tss": 1000,
+            }
+        ]
+    )
+
+    add_gene_score_matrix(
+        adata,
+        use_matrix="X",
+        fragments_path=indexed,
+        threads=2,
+        force=True,
+    )
+
+    matrix = adata.obsm["GeneScoreMatrix"].toarray()
+    assert matrix.shape == (2, 1)
+    assert matrix[0, 0] == pytest.approx(10_000.0)
+    assert matrix[1, 0] == pytest.approx(0.0)
+    assert adata.uns["GeneScoreMatrix_params"]["method"] == "archr_fragments"
 
 
 def test_magic_weights_and_exact_diffusion_imputation(matrix_adata, tmp_path):

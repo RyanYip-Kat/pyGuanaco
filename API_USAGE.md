@@ -598,7 +598,14 @@ add_gene_score_matrix(
     atac_adata,
     use_matrix="PeakMatrix",
     max_dist=100_000,
-    distance_decay=25_000.0,
+    distance_decay=5_000.0,
+    fragments_path=atac_adata.uns.get("fragments_path"),
+    tile_size=500,
+    ceiling=4,
+    gene_upstream=5_000,
+    gene_types=("protein_coding", "lncRNA"),
+    exclude_chr=("chrY", "chrM"),
+    scale_to=10_000.0,
 )
 
 genes = get_gene_scores(
@@ -616,7 +623,21 @@ genes = get_gene_scores(
 | `obsm["GeneScoreMatrix"]` | 稀疏 cells × genes 矩阵 |
 | `uns["GeneScoreMatrix_names"]` | 基因名 |
 | `uns["GeneScoreMatrix_gene_ids"]` | Ensembl/源注释 ID |
-| `uns["GeneScoreMatrix_params"]` | `max_dist`、`distance_decay` 等 |
+| `uns["GeneScoreMatrix_params"]` | 算法、gene universe、tile、gene model 与归一化参数 |
+
+有 `fragments_path` 时使用 ArchR GeneScore 模型：fragment 两端
+（`start` 与 `end`）按 500 bp tile 汇总、每个 cell-tile 限制到 `ceiling=4`，
+gene body 向 upstream 扩展 5 kb，距离权重为：
+
+```text
+weight = exp(-abs(distance) / 5000) + exp(-1)
+```
+
+再乘以 inverse-gene-width scale factor，最后按细胞归一化到 `scale_to=10,000`。
+`gene_types` 默认只保留 `protein_coding` 和 `lncRNA`，`exclude_chr` 默认排除
+`chrY/chrM`，并按 gene symbol 确定性去重。以 GENCODE v38 为例，60,649 条原始
+gene 记录会变为 36,658 个唯一基因。没有 fragments 时才回退到 PeakMatrix/TSS
+兼容路径。
 
 ### 7.2 MAGIC 插补
 
@@ -701,14 +722,17 @@ markers = get_gene_integration_matrix(
 
 1. RNA 优先读取 `layers["counts"]`，全基因 CP10k 归一化后做 `log1p`；如果
    只有含负值的 scaled `X`，会明确报错，避免把标准化矩阵当计数。
-2. 在 ATAC 基因矩阵与 RNA `var_names` 的交集上选择 `n_genes` 个高变基因，
-   或用 `genes_use` 显式指定 CCA 特征。
+2. `n_genes=2000` 只用于选择 CCA 的 variable features，不会限制最终输出矩阵
+   列数；最终输出 gene universe 是过滤后的 GeneScoreMatrix 与 RNA `var_names`
+   的完整交集，也可以用 `genes_use` 显式指定 CCA 特征。
 3. ATAC 特征列按可选 MAGIC 权重执行 `W**td`；没有现成权重时由
    `reduced_dims` 自动构建，且不物化完整 `GeneScoreMatrix_imputed`。
 4. 两个模态分别按基因 z-score，CCA 通过细胞交叉矩阵 SVD 得到共享坐标。
 5. 互近邻锚点按排名一致性过滤；每个 ATAC 细胞按锚点权重转移 RNA 细胞、
    细胞类型和完整交集基因表达。
-6. 转移后的 `log1p` 表达用 `expm1` 还原，并逐细胞归一化到 `scale_to`。
+6. 转移后的 RNA `LogNormalize` 表达直接保存到 `GeneIntegrationMatrix`，与
+   ArchR `TransferData(..., refdata=RNA.data)` 的输出空间一致；不会再执行
+   `expm1` 或第二次逐细胞归一化。
 
 `group_list` 使用 ArchR 的 `{"ATAC": ..., "RNA": ...}` 结构；成员可以是细胞名，
 也可以是 `group_atac` / `group_rna` 中的分组标签。约束整合时每个 ATAC 细胞
@@ -717,10 +741,14 @@ markers = get_gene_integration_matrix(
 | 字段 | 内容 |
 |---|---|
 | `obsm[matrix_name]` | sparse CSR cells × genes 的预测表达 |
-| `uns[f"{matrix_name}_names"]` | 与 `obsm` 列对齐的全部 RNA/ATAC 交集基因 |
+| `uns[f"{matrix_name}_names"]` | 与 `obsm` 列对齐的全部过滤后 RNA/ATAC 交集基因 |
 | `uns[f"{matrix_name}_gene_ids"]` | RNA `var` 中的基因 ID（缺失时回退为基因名） |
 | `uns[f"{matrix_name}_params"]` | `method`、CCA 维度、锚点 k、MAGIC `td`、block 数和种子 |
 | `obs[name_cell]` / `obs[name_group]` / `obs[name_score]` | 匹配细胞、加权类型和最大类型权重 |
+
+当前 PBMC RNA 参考有 20,729 个基因，经过 GeneScore gene universe 过滤后，
+当前真实数据的 GIM 输出为 16,287 个基因；如果输入 RNA 使用 60k 全 GENCODE
+feature 表，也会先与过滤后的 GeneScore intersection，而不是保留全部 60k。
 
 GIM 使用与 GeneScoreMatrix 相同的 `obsm` + `uns` 约定，因此可直接用于
 `plot_embedding_comparison()`、`get_marker_features(..., use_matrix="GeneIntegrationMatrix")`

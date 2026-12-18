@@ -1,0 +1,3 @@
+group,n_cells,n_pass,n_fail,pass_rate,nFrags_median,nPeaks_median,nCounts_median,TSSEnrichment_median,ReadsInTSS_median,nMonoFrags_median,nDiFrags_median,nMultiFrags_median,NucleosomeRatio_median,ReadsInPromoter_median,PromoterRatio_median,BlacklistRatio_median,fail_high_nFrags,fail_low_TSSEnrichment,fail_low_nFrags
+UVR-17-Q,5159,4770,389,0.924597790269432,6461.0,2700.0,5674.0,12.733,635.0,2465.0,3585.0,391.0,1.62481426448737,3404.0,0.2687278010978366,9.10042316967739e-05,30,21,355
+UVR-19,5834,3734,2100,0.6400411381556393,6463.5,2947.5,6303.5,13.976500000000001,718.0,3002.5,2555.0,848.5,1.0780316302438093,3808.0,0.2925424661445877,0.0,176,183,1910

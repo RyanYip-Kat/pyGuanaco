@@ -49,8 +49,8 @@ def add_gene_integration_matrix(
     RNA counts are normalized to ``scale_to`` and log-transformed. Variable
     genes are selected on the RNA/ATAC overlap, CCA creates joint canonical
     coordinates, mutual-kNN anchors transfer cell identity and group labels,
-    and anchor-weighted RNA log-expression is converted back to linear
-    normalized counts in ``atac_adata.obsm[matrix_name]``.
+    and anchor-weighted RNA log-normalized expression is stored directly in
+    ``atac_adata.obsm[matrix_name]``, matching ArchR's transferred RNA data.
     """
     if not isinstance(atac_adata, ad.AnnData):
         raise TypeError("atac_adata must be an AnnData object")
@@ -227,24 +227,13 @@ def add_gene_integration_matrix(
             rna_log_output[rna_indices, :],
             dtype=np.float64,
         )
-        predicted_log = sparse.csr_matrix(
+        predicted = sparse.csr_matrix(
             anchor_weights @ rna_reference,
             dtype=np.float64,
         )
-        predicted_linear = predicted_log.copy()
-        predicted_linear.data = np.expm1(predicted_linear.data)
-        row_sums = np.asarray(predicted_linear.sum(axis=1)).ravel()
-        factors = np.divide(
-            float(scale_to),
-            row_sums,
-            out=np.zeros_like(row_sums, dtype=np.float64),
-            where=row_sums > 1e-15,
-        )
-        normalized = sparse.csr_matrix(
-            sparse.diags(factors) @ predicted_linear
-        )
-        normalized.eliminate_zeros()
-        coordinates = normalized.tocoo()
+        predicted.sum_duplicates()
+        predicted.eliminate_zeros()
+        coordinates = predicted.tocoo()
         if coordinates.nnz:
             matrix_rows.append(atac_indices[coordinates.row])
             matrix_cols.append(coordinates.col)
@@ -294,6 +283,8 @@ def add_gene_integration_matrix(
         "use_imputation": bool(use_imputation),
         "td": int(td),
         "scale_to": float(scale_to),
+        "rna_normalization": "LogNormalize",
+        "output_space": "log1p",
         "seed": int(seed),
         "n_components": int(n_components),
         "k_anchor": int(k_anchor),

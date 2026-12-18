@@ -119,10 +119,11 @@ def test_add_gene_integration_matrix_recovers_groups_and_stores_matrix(
     assert atac.obs["predictedGroup"].astype(str).tolist() == (
         ["A"] * 4 + ["B"] * 4 + ["C"] * 4
     )
-    assert np.allclose(
+    assert np.all(matrix.data >= 0)
+    assert np.all(matrix.data < 20)
+    assert not np.allclose(
         np.asarray(matrix.sum(axis=1)).ravel(),
         10_000,
-        rtol=1e-5,
     )
     rna_group = dict(zip(rna.obs_names.astype(str), rna.obs["agg"].astype(str)))
     predicted_source_group = [

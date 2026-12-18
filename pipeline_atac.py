@@ -77,7 +77,11 @@ from pyguanaco.footprinting import (
     peak_anno_enrichment,
     plot_footprints,
 )
-from pyguanaco.reduction import add_iterative_lsi, add_umap
+from pyguanaco.matrices.genescores import (
+    ARCHR_EXCLUDED_CHROMOSOMES,
+    ARCHR_GENE_TYPES,
+)
+from pyguanaco.reduction import add_harmony, add_iterative_lsi, add_umap
 from pyguanaco.trajectory import (
     add_trajectory,
     get_trajectory,
@@ -328,6 +332,22 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--run-harmony",
+        action="store_true",
+        help=(
+            "Run ArchR-aligned Harmony correction on X_lsi using "
+            "--batch-column when multiple batches are present"
+        ),
+    )
+    parser.add_argument(
+        "--batch-column",
+        default="sample",
+        help=(
+            "Observation column containing batch labels for Harmony "
+            "(default: sample)"
+        ),
+    )
+    parser.add_argument(
         "--groupby",
         default="Clusters",
         help="Observation grouping column (default: Clusters)",
@@ -486,8 +506,10 @@ def _ensure_lsi_umap(
     seed: int = 1,
     threads: int | None = None,
     verbose: bool = True,
-) -> None:
-    """Compute ArchR-aligned X_lsi and X_umap when missing or forced."""
+    run_harmony: bool = False,
+    batch_column: str = "sample",
+) -> dict[str, Any]:
+    """Compute ArchR-aligned X_lsi, optional Harmony, and X_umap."""
     _clear_legacy_pipeline_reductions(adata)
     if force or "X_lsi" not in adata.obsm:
         add_iterative_lsi(
@@ -516,10 +538,18 @@ def _ensure_lsi_umap(
             force=True,
             verbose=verbose,
         )
-    if force or "X_umap" not in adata.obsm:
+    harmony_result = _ensure_pipeline_harmony(
+        adata,
+        run_harmony=run_harmony,
+        batch_column=batch_column,
+        seed=seed,
+        verbose=verbose,
+    )
+    reduced_dims = str(harmony_result["effective_reduced_dims"])
+    if force or run_harmony or "X_umap" not in adata.obsm:
         add_umap(
             adata,
-            reduced_dims="X_lsi",
+            reduced_dims=reduced_dims,
             name="UMAP",
             n_neighbors=40,
             min_dist=0.4,
@@ -531,6 +561,93 @@ def _ensure_lsi_umap(
             force=True,
             verbose=verbose,
         )
+    return harmony_result
+
+
+def _ensure_pipeline_harmony(
+    adata: ad.AnnData,
+    *,
+    run_harmony: bool,
+    batch_column: str,
+    seed: int,
+    verbose: bool,
+) -> dict[str, Any]:
+    """Run ArchR-aligned Harmony only when multiple batches are observed."""
+    base: dict[str, Any] = {
+        "requested": bool(run_harmony),
+        "applied": False,
+        "status": "disabled",
+        "reason": None,
+        "batch_column": str(batch_column),
+        "n_batches": 0,
+        "effective_reduced_dims": "X_lsi",
+    }
+    if not run_harmony:
+        adata.uns["pipeline_harmony"] = base
+        return base
+    if batch_column not in adata.obs:
+        raise KeyError(
+            f"batch_column {batch_column!r} not found in adata.obs; "
+            f"available: {list(adata.obs.columns)}"
+        )
+    batch_values = adata.obs[batch_column]
+    if batch_values.isna().any():
+        raise ValueError(
+            f"batch_column {batch_column!r} contains missing values"
+        )
+    unique_batches = pd.unique(batch_values.astype(str))
+    n_batches = len(unique_batches)
+    if n_batches <= 1:
+        result = {
+            **base,
+            "status": "skipped",
+            "reason": "single_batch",
+            "n_batches": n_batches,
+        }
+        adata.uns["pipeline_harmony"] = result
+        return result
+
+    add_harmony(
+        adata,
+        reduced_dims="X_lsi",
+        dims_to_use=None,
+        scale_dims=None,
+        cor_cutoff=0.75,
+        name="Harmony",
+        group_by=str(batch_column),
+        theta=2.0,
+        lamb=1.0,
+        sigma=0.1,
+        nclust=None,
+        tau=0.0,
+        block_size=0.05,
+        max_iter_harmony=10,
+        max_iter_kmeans=20,
+        epsilon_cluster=1e-3,
+        epsilon_harmony=1e-2,
+        alpha=0.2,
+        batch_prop_cutoff=1e-5,
+        seed=int(seed),
+        force=True,
+        verbose=verbose,
+    )
+    harmony_params = dict(adata.uns.get("Harmony_params", {}))
+    harmony_params.update(
+        {
+            "max_iter_kmeans": 20,
+            "archr_aligned": True,
+        }
+    )
+    adata.uns["Harmony_params"] = harmony_params
+    result = {
+        **base,
+        "applied": True,
+        "status": "applied",
+        "n_batches": n_batches,
+        "effective_reduced_dims": "Harmony",
+    }
+    adata.uns["pipeline_harmony"] = result
+    return result
 
 
 def run_pipeline(
@@ -546,6 +663,8 @@ def run_pipeline(
     figure_format: str = "png",
     groupby: str = "Clusters",
     embedding_key: str = "X_umap",
+    run_harmony: bool = False,
+    batch_column: str = "sample",
     motif_set: str | Path = DEFAULT_MOTIF_SET,
     species: str = "human",
     motif_names: Sequence[str] | None = None,
@@ -628,17 +747,20 @@ def run_pipeline(
     output_dir.mkdir(parents=True, exist_ok=True)
     figure_dir.mkdir(parents=True, exist_ok=True)
     adata = ad.read_h5ad(input_path)
-    _ensure_lsi_umap(
+    harmony_result = _ensure_lsi_umap(
         adata,
         force=force,
         seed=seed,
         threads=threads,
         verbose=verbose,
+        run_harmony=run_harmony,
+        batch_column=batch_column,
     )
+    reduction_dims = str(harmony_result["effective_reduced_dims"])
     if embedding_key not in adata.obsm:
         add_umap(
             adata,
-            reduced_dims="X_lsi",
+            reduced_dims=reduction_dims,
             name=embedding_key,
             force=True,
             verbose=verbose,
@@ -658,6 +780,10 @@ def run_pipeline(
         integration_markers=integration_markers,
         groupby=groupby,
         embedding_key=embedding_key,
+        run_harmony=run_harmony,
+        batch_column=batch_column,
+        reduction_dims=reduction_dims,
+        harmony_result=harmony_result,
         motif_set=motif_set,
         species=species,
         motif_names=motif_names,
@@ -705,6 +831,10 @@ def _run_pipeline_with_data(
     integration_markers: Sequence[str] | None,
     groupby: str,
     embedding_key: str,
+    run_harmony: bool,
+    batch_column: str,
+    reduction_dims: str,
+    harmony_result: Mapping[str, Any],
     motif_set: str | Path,
     species: str,
     motif_names: Sequence[str] | None,
@@ -822,7 +952,11 @@ def _run_pipeline_with_data(
         raise ValueError("No variable motifs were available for plotting")
     focus_motif = top_motifs[0]
 
-    imputation_result = _run_imputation_stage(adata)
+    _ensure_gene_score_matrix(adata, threads=threads)
+    imputation_result = _run_imputation_stage(
+        adata,
+        reduced_dims=reduction_dims,
+    )
     integration_result = _run_integration_stage(
         adata,
         rna_path=rna_path,
@@ -831,6 +965,7 @@ def _run_pipeline_with_data(
         integration_n_genes=integration_n_genes,
         seed=seed,
         verbose=verbose,
+        reduced_dims=reduction_dims,
     )
     gene_score_analysis = _run_gene_score_de_analysis(
         adata,
@@ -886,7 +1021,11 @@ def _run_pipeline_with_data(
     )
     motif_de_significance = _significance_table(motif_de)
     motif_de_summary = _de_group_summary(motif_de)
-    regulatory_result = _run_regulatory_analysis(adata, groupby=groupby)
+    regulatory_result = _run_regulatory_analysis(
+        adata,
+        groupby=groupby,
+        reduced_dims=reduction_dims,
+    )
     peak_annotation_enrichment = _compute_motif_enrichment(adata, peak_de)
     peak_annotation_enrichment_table = _enrichment_table(
         peak_annotation_enrichment
@@ -978,6 +1117,18 @@ def _run_pipeline_with_data(
         cmap="pyguanaco_discrete_01",
         title=f"{embedding_key}: {groupby}",
     )
+    embedding_samples_figure = (
+        plot_embedding(
+            view,
+            "sample",
+            cmap="pyguanaco_discrete_01",
+            title=f"{embedding_key}: sample",
+        )
+        if "sample" in view.obs
+        else None
+    )
+    embedding_pclusters_figure = None
+
     embedding_qc_figure = plot_embedding(
         view,
         qc_metric,
@@ -1250,6 +1401,11 @@ def _run_pipeline_with_data(
         footprint_normalization=footprint_normalization,
         skip_footprints=skip_footprints,
         threads=threads,
+        reduced_dims=reduction_dims,
+    )
+    embedding_pclusters_figure = module_results["figures"].get(
+        "pipeline_reduction_clusters.png",
+        embedding_pclusters_figure,
     )
     module_table_paths: dict[str, Path] = {}
     for filename, table in module_results["tables"].items():
@@ -1329,6 +1485,12 @@ def _run_pipeline_with_data(
         "track_locus.png": track_figure,
         "overview_combined.png": overview_figure,
     }
+    if embedding_pclusters_figure is not None:
+        figure_files["embedding_pipelineclusters.png"] = (
+            embedding_pclusters_figure
+        )
+    if embedding_samples_figure is not None:
+        figure_files["embedding_samples.png"] = embedding_samples_figure
     figure_files.update(gene_score_figures)
     figure_files.update(regulatory_result.get("figures", {}))
     figure_files.update(embedding_imputation_figures)
@@ -1509,8 +1671,10 @@ def _run_pipeline_with_data(
             "groupby": groupby,
             "n_groups": len(group_order),
             "embedding_key": embedding_key,
+            "reduction_dims": str(reduction_dims),
             "obsm": list(adata.obsm.keys()),
         },
+        "harmony": _json_safe(harmony_result),
         "parameters": {
             "rna_groupby": rna_groupby,
             "skip_integration": bool(skip_integration),
@@ -1520,6 +1684,9 @@ def _run_pipeline_with_data(
                 if integration_markers is not None
                 else None
             ),
+            "run_harmony": bool(run_harmony),
+            "batch_column": str(batch_column),
+            "reduction_dims": str(reduction_dims),
             "motif_set": str(motif_set),
             "species": species,
             "motifs_requested": requested_motifs,
@@ -1687,12 +1854,17 @@ def _run_analysis_modules(
     footprint_normalization: str,
     skip_footprints: bool,
     threads: int | None = None,
+    reduced_dims: str = "X_lsi",
 ) -> dict[str, Any]:
     """Run the AnnData-native reduction, clustering, trajectory, and footprint modules."""
     del output_dir
     if "X_lsi" not in adata.obsm:
         raise KeyError(
             "Reduction modules require obsm['X_lsi']; run _ensure_lsi_umap first"
+        )
+    if reduced_dims not in adata.obsm:
+        raise KeyError(
+            f"Reduction matrix {reduced_dims!r} is required by the reduction modules"
         )
     if embedding_key not in adata.obsm:
         raise KeyError(
@@ -1736,7 +1908,7 @@ def _run_analysis_modules(
     max_clusters = min(10, max(2, len(group_order)))
     add_clusters(
         adata,
-        reduced_dims="X_lsi",
+        reduced_dims=reduced_dims,
         name="PipelineClusters",
         max_clusters=max_clusters,
         resolution=2.0,
@@ -2012,6 +2184,7 @@ def _run_analysis_modules(
                 "status": "success",
                 "lsi_name": "X_lsi",
                 "lsi_shape": list(lsi_coordinates.shape),
+                "reduced_dims": str(reduced_dims),
                 "embedding_key": pipeline_embedding_key,
                 "embedding_method": "UMAP",
                 "lsi_selected_features": lsi_selected_count,
@@ -2356,7 +2529,7 @@ def _write_h5ad_atomic(adata: ad.AnnData, destination: Path) -> None:
 
 
 def _resolve_imputation_reduced_dims(adata: ad.AnnData) -> str | None:
-    for key in ("IterativeLSI", "X_lsi", "X_pca"):
+    for key in ("Harmony", "IterativeLSI", "X_lsi", "X_pca"):
         if key not in adata.obsm:
             continue
         coordinates = np.asarray(adata.obsm[key])
@@ -2369,7 +2542,11 @@ def _resolve_imputation_reduced_dims(adata: ad.AnnData) -> str | None:
     return None
 
 
-def _run_imputation_stage(adata: ad.AnnData) -> dict[str, Any]:
+def _run_imputation_stage(
+    adata: ad.AnnData,
+    *,
+    reduced_dims: str | None = None,
+) -> dict[str, Any]:
     try:
         _ensure_gene_score_matrix(adata)
     except (FootprintingError, KeyError, ValueError) as error:
@@ -2380,8 +2557,8 @@ def _run_imputation_stage(adata: ad.AnnData) -> dict[str, Any]:
             "reduced_dims": None,
             "td": 0,
         }
-    reduced_dims = _resolve_imputation_reduced_dims(adata)
-    if reduced_dims is None:
+    resolved_reduced_dims = reduced_dims or _resolve_imputation_reduced_dims(adata)
+    if resolved_reduced_dims is None:
         return {
             "status": "skipped",
             "reason": "no usable reduced dimensions for MAGIC weights",
@@ -2395,19 +2572,23 @@ def _run_imputation_stage(adata: ad.AnnData) -> dict[str, Any]:
             "status": "skipped",
             "reason": "MAGIC weights require at least three cells",
             "weights_key": "MAGIC_weights",
-            "reduced_dims": reduced_dims,
+            "reduced_dims": resolved_reduced_dims,
             "td": 0,
         }
+    params = adata.uns.get("MAGIC_params", {})
+    if not isinstance(params, Mapping):
+        params = {}
     existing = adata.obsp.get("MAGIC_weights")
     valid_existing = (
         existing is not None
         and getattr(existing, "shape", None) == (n_cells, n_cells)
+        and str(params.get("reduced_dims", "")) == str(resolved_reduced_dims)
     )
     if not valid_existing:
         k = min(15, n_cells - 1)
         add_impute_weights(
             adata,
-            reduced_dims=reduced_dims,
+            reduced_dims=resolved_reduced_dims,
             td=3,
             k=k,
             ka=min(4, k),
@@ -2417,15 +2598,15 @@ def _run_imputation_stage(adata: ad.AnnData) -> dict[str, Any]:
             force=True,
             verbose=False,
         )
+        params = adata.uns.get("MAGIC_params", {})
+        if not isinstance(params, Mapping):
+            params = {}
     weights = sparse.csr_matrix(adata.obsp["MAGIC_weights"])
-    params = adata.uns.get("MAGIC_params", {})
-    if not isinstance(params, Mapping):
-        params = {}
     return {
         "status": "success",
         "reason": None,
         "weights_key": "MAGIC_weights",
-        "reduced_dims": reduced_dims,
+        "reduced_dims": resolved_reduced_dims,
         "td": int(params.get("td", 3)),
         "k": int(params.get("k", min(15, n_cells - 1))),
         "ka": int(params.get("ka", min(4, n_cells - 1))),
@@ -2442,6 +2623,7 @@ def _run_integration_stage(
     integration_n_genes: int,
     seed: int,
     verbose: bool,
+    reduced_dims: str | None = None,
 ) -> dict[str, Any]:
     base: dict[str, Any] = {
         "status": "skipped",
@@ -2467,7 +2649,9 @@ def _run_integration_stage(
         base["reason"] = str(error)
         return base
 
-    reduced_dims = _resolve_imputation_reduced_dims(adata) or "X_lsi"
+    resolved_reduced_dims = (
+        reduced_dims or _resolve_imputation_reduced_dims(adata) or "X_lsi"
+    )
     use_imputation = "MAGIC_weights" in adata.obsp
     try:
         rna = ad.read_h5ad(rna_path)
@@ -2476,7 +2660,7 @@ def _run_integration_stage(
             rna,
             use_matrix="GeneScoreMatrix",
             matrix_name="GeneIntegrationMatrix",
-            reduced_dims=reduced_dims,
+            reduced_dims=resolved_reduced_dims,
             group_rna=rna_groupby,
             n_genes=int(integration_n_genes),
             use_imputation=use_imputation,
@@ -2697,15 +2881,69 @@ def _marker_feature_names(
     return names[: int(limit)]
 
 
-def _ensure_gene_score_matrix(adata: ad.AnnData) -> bool:
-    if "GeneScoreMatrix" in adata.obsm:
+def _has_fragments_file(adata: ad.AnnData) -> bool:
+    candidates: list[Any] = []
+    for key in ("fragments_path", "fragments"):
+        value = adata.uns.get(key)
+        if value:
+            candidates.append(value)
+    genome = adata.uns.get("genome")
+    if isinstance(genome, Mapping):
+        for key in ("fragments_path", "fragments"):
+            value = genome.get(key)
+            if value:
+                candidates.append(value)
+    return any(
+        Path(str(candidate)).expanduser().exists()
+        for candidate in candidates
+    )
+
+
+def _gene_score_matrix_is_current(adata: ad.AnnData) -> bool:
+    if "GeneScoreMatrix" not in adata.obsm:
+        return False
+    names = adata.uns.get("GeneScoreMatrix_names")
+    matrix = adata.obsm["GeneScoreMatrix"]
+    if names is None:
+        return False
+    name_values = np.asarray(names, dtype=str).ravel()
+    if (
+        name_values.size != matrix.shape[1]
+        or len(set(name_values.tolist())) != name_values.size
+    ):
+        return False
+    params = adata.uns.get("GeneScoreMatrix_params")
+    if not isinstance(params, Mapping):
+        return False
+    expected_method = (
+        "archr_fragments"
+        if _has_fragments_file(adata)
+        else "peak_matrix_fallback"
+    )
+    return (
+        params.get("method") == expected_method
+        and params.get("gene_types") == list(ARCHR_GENE_TYPES)
+        and params.get("excluded_chromosomes")
+        == sorted(ARCHR_EXCLUDED_CHROMOSOMES)
+        and params.get("deduplicate_gene_symbols") is True
+    )
+
+
+def _ensure_gene_score_matrix(
+    adata: ad.AnnData,
+    *,
+    threads: int | None = None,
+    force: bool = False,
+) -> bool:
+    if not force and _gene_score_matrix_is_current(adata):
         return False
     add_gene_score_matrix(
         adata,
         use_matrix="PeakMatrix",
         max_dist=100_000,
-        distance_decay=25_000.0,
-        force=False,
+        distance_decay=5_000.0,
+        threads=max(1, int(threads or 1)),
+        force=True,
     )
     return True
 
@@ -2802,15 +3040,16 @@ def _run_regulatory_analysis(
     adata: ad.AnnData,
     *,
     groupby: str,
+    reduced_dims: str | None = None,
 ) -> dict[str, Any]:
     """Run Positive TF-Regulator analysis and return tables and figures."""
-    reduced_dims = _resolve_regulatory_reduced_dims(adata)
+    reduced_dims = reduced_dims or _resolve_regulatory_reduced_dims(adata)
     if reduced_dims is None:
         return {
             "status": "skipped",
             "reason": (
                 "No reduced dimensions found for KNN metacell correlation "
-                "(expected IterativeLSI, X_lsi, or X_pca)"
+                "(expected Harmony, IterativeLSI, X_lsi, or X_pca)"
             ),
             "result": None,
             "figures": {},
@@ -2856,7 +3095,7 @@ def _run_regulatory_analysis(
 
 
 def _resolve_regulatory_reduced_dims(adata: ad.AnnData) -> str | None:
-    for key in ("IterativeLSI", "X_lsi", "X_pca"):
+    for key in ("Harmony", "IterativeLSI", "X_lsi", "X_pca"):
         if key not in adata.obsm:
             continue
         coordinates = np.asarray(adata.obsm[key])
@@ -3280,6 +3519,8 @@ def main(argv: list[str] | None = None) -> int:
         figure_format=args.figure_format,
         groupby=args.groupby,
         embedding_key=args.embedding_key,
+        run_harmony=args.run_harmony,
+        batch_column=args.batch_column,
         motif_set=args.motif_set,
         species=args.species,
         motif_names=args.motifs,

@@ -459,12 +459,17 @@ from pyguanaco import (
     impute_gene_scores,
 )
 
-# 以 summit 到 TSS 的指数距离权重聚合峰可及性
+# 有 fragments 时按 ArchR GeneScore 模型构建；无 fragments 时回退 PeakMatrix
 add_gene_score_matrix(
     atac_adata,
     use_matrix="PeakMatrix",
     max_dist=100_000,
-    distance_decay=25_000,
+    distance_decay=5_000,
+    tile_size=500,
+    gene_upstream=5_000,
+    gene_types=("protein_coding", "lncRNA"),
+    exclude_chr=("chrY", "chrM"),
+    scale_to=10_000,
 )
 
 # 全局 MAGIC 转移矩阵保存在 obsp，插补结果不覆盖原始矩阵
@@ -474,6 +479,16 @@ impute_gene_scores(atac_adata, matrix_name="GeneScoreMatrix")
 # 为 peak 差异结果增加 gene 列
 peak_markers = annotate_peak_table(atac_adata, peak_markers)
 ```
+
+默认 gene universe 会保留 `protein_coding + lncRNA`，排除 `chrY/chrM` 与
+pseudogene、miRNA、rRNA 等注释，并按唯一 gene symbol 去重。对当前 GENCODE v38
+注释，旧版会得到 60,649 个 gene records，新默认得到 36,658 个唯一 gene（其中
+31 个重复 symbol 被合并）。
+
+存在 fragments 时使用 ArchR 的 endpoint tile 模型：500 bp tile、
+`ceiling=4`、5 kb upstream gene body 扩展、`exp(-|x|/5000)+exp(-1)` 距离权重、
+gene-length scale 与每细胞 `scale_to=10,000` 归一化。PeakMatrix 回退只在
+AnnData 没有 fragments 且没有 fragments_path 时使用。
 
 主要字段为 `obsm["GeneScoreMatrix"]`（稀疏 cells × genes）、
 `obsm["GeneScoreMatrix_imputed"]`、`obsp["MAGIC_weights"]` 以及对应的
@@ -525,11 +540,16 @@ CCA。互近邻锚点经邻域一致性过滤后，按权重转移 RNA 细胞名
 
 | 字段 | 内容 |
 |---|---|
-| `obsm["GeneIntegrationMatrix"]` | 稀疏 cells × genes 伪表达谱，行和归一化到 10,000 |
-| `uns["GeneIntegrationMatrix_names"]` | 与矩阵列对齐的基因名 |
+| `obsm["GeneIntegrationMatrix"]` | 稀疏 cells × genes，RNA `LogNormalize` 空间中的 anchor 加权预测表达 |
+| `uns["GeneIntegrationMatrix_names"]` | 与矩阵列对齐的、过滤后 GeneScoreMatrix 与 RNA `var_names` 的全部交集基因 |
 | `uns["GeneIntegrationMatrix_params"]` | CCA、HVG、MAGIC、block 与随机种子参数 |
 | `obs["predictedCell"]` | 权重最高的 scRNA 参考细胞 |
 | `obs["predictedGroup"]` / `obs["predictedScore"]` | 加权细胞类型与置信度 |
+
+`n_genes` 只控制 CCA 使用的 variable genes，不会限制最终输出 gene 数；输出
+gene universe 是过滤后 GeneScoreMatrix 与 RNA `var_names` 的完整交集。当前
+PBMC RNA 参考只有 20,729 个 `var_names`，因此 GIM 的 16,287 个基因是这一
+输入交集的结果；GIM 不会继承未经过滤的 60k GENCODE 注释。
 
 预测表达可直接与 GeneScoreMatrix 在嵌入图上做 raw/imputed 对比：
 
@@ -1280,12 +1300,14 @@ output/atac/pipeline/
 此前独立脚本生成的历史结果仍保留在 `output/atac/de_plots/`；新运行默认写入
 `output/atac/pipeline/`。
 
-仓库中保留的历史 curated-panel 真实数据结果（8 个 TF、28 个 motif variants）：
+仓库中保留的历史 curated-panel 真实数据结果（8 个 TF、28 个 motif variants）。
+其中 GeneScoreMatrix 的 60,649 列来自旧版未过滤 GENCODE 注释；当前代码默认会
+过滤为约 36,658 个 `protein_coding + lncRNA` 唯一 gene symbol：
 
 | 矩阵 | 检验 feature 数 | marker 行数（最多 8×10） | 唯一 marker 数 |
 |---|---:|---:|---:|
 | PeakMatrix | 67,315 | 71 | 68 |
-| GeneScoreMatrix | 60,649 | 70 | 62 |
+| GeneScoreMatrix | 60,649（旧版未过滤） | 70 | 62 |
 | MotifMatrix | 28 | 32 | 19 |
 
 marker 表会为每个 group 独立排序并补足到 `top_n_markers`：优先收录通过阈值的
