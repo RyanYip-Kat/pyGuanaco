@@ -89,7 +89,7 @@ DEFAULT_INPUT = Path("testdata/atac/UVR-17-Q-ATAC.h5ad")
 DEFAULT_OUTPUT = Path("output/atac/pipeline")
 DEFAULT_RNA_INPUT = Path("testdata/pbmc3k_refdata.h5ad")
 DEFAULT_MOTIF_SET = "cisbp"
-DEFAULT_MOTIFS = (
+CURATED_PBMC_MOTIFS = (
     "GATA1",
     "CEBPA",
     "SPI1",
@@ -99,6 +99,129 @@ DEFAULT_MOTIFS = (
     "NFKB1",
     "EBF1",
 )
+DEFAULT_MOTIFS = CURATED_PBMC_MOTIFS
+
+
+def _resolve_requested_motifs(
+    motif_names: Sequence[str] | None,
+    *,
+    motif_panel: str = "all",
+) -> list[str] | None:
+    """Resolve an explicit motif filter, curated panel, or full database scan."""
+    if motif_panel not in {"all", "curated"}:
+        raise ValueError("motif_panel must be 'all' or 'curated'")
+    if motif_names is not None:
+        names = [
+            str(name).strip()
+            for name in motif_names
+            if str(name).strip()
+        ]
+        if not names:
+            raise ValueError("motif_names must contain at least one name")
+        return names
+    if motif_panel == "curated":
+        return list(CURATED_PBMC_MOTIFS)
+    return None
+
+
+def _motif_request_signature(
+    *,
+    motif_set: str | Path,
+    species: str,
+    width: int,
+    cut_off: float | None,
+    requested_motifs: Sequence[str] | None,
+) -> dict[str, Any]:
+    source = Path(str(motif_set)).expanduser()
+    if source.is_file():
+        stat = source.stat()
+        source_signature: dict[str, Any] = {
+            "kind": "file",
+            "path": str(source.resolve()),
+            "size": int(stat.st_size),
+            "mtime_ns": int(stat.st_mtime_ns),
+        }
+    else:
+        source_signature = {
+            "kind": "builtin",
+            "name": str(motif_set),
+            "species": str(species),
+        }
+    names = (
+        None
+        if requested_motifs is None
+        else sorted({str(name) for name in requested_motifs})
+    )
+    return {
+        "source": source_signature,
+        "width": int(width),
+        "cut_off": None if cut_off is None else float(cut_off),
+        "motif_names": names,
+    }
+
+
+def _motif_annotation_matches_request(
+    adata: ad.AnnData,
+    signature: Mapping[str, Any],
+) -> bool:
+    if "Motif_matches" not in adata.varm:
+        return False
+    params = adata.uns.get("Motif_motif_params")
+    if not isinstance(params, Mapping):
+        return False
+    return params.get("pipeline_signature") == dict(signature)
+
+
+def _ensure_motif_annotation(
+    adata: ad.AnnData,
+    *,
+    motif_set: str | Path,
+    species: str,
+    motif_names: Sequence[str] | None,
+    motif_panel: str,
+    width: int,
+    cut_off: float | None,
+    genome_fasta: str | Path,
+    force_motifs: bool,
+    threads: int | None,
+    verbose: bool,
+) -> tuple[dict[str, Any], bool]:
+    requested = _resolve_requested_motifs(
+        motif_names,
+        motif_panel=motif_panel,
+    )
+    signature = _motif_request_signature(
+        motif_set=motif_set,
+        species=species,
+        width=width,
+        cut_off=cut_off,
+        requested_motifs=requested,
+    )
+    refreshed = bool(force_motifs) or not _motif_annotation_matches_request(
+        adata,
+        signature,
+    )
+    if refreshed:
+        add_motif_annotations(
+            adata,
+            motif_set=str(motif_set),
+            name="Motif",
+            species=species,
+            motif_names=requested,
+            width=width,
+            cut_off=cut_off,
+            genome_fasta=str(genome_fasta),
+            threads=threads,
+            force=True,
+            verbose=verbose,
+        )
+        params = dict(adata.uns.get("Motif_motif_params", {}))
+        params["pipeline_signature"] = signature
+        adata.uns["Motif_motif_params"] = params
+    annotation = get_peak_annotation(adata, "Motif")
+    if not annotation["motif_names"]:
+        raise ValueError("No motif annotation was produced")
+    return annotation, refreshed
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -231,7 +354,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--motifs",
         nargs="+",
         default=None,
-        help="TF/motif names to scan; defaults to a curated PBMC motif panel",
+        help=(
+            "Optional TF/motif names to scan. When omitted, "
+            "--motif-panel controls whether the full database or the "
+            "curated PBMC panel is used"
+        ),
+    )
+    parser.add_argument(
+        "--motif-panel",
+        choices=("all", "curated"),
+        default="all",
+        help=(
+            "Motif panel when --motifs is omitted: scan all available "
+            "motifs (default) or the 8-TF PBMC panel"
+        ),
     )
     parser.add_argument(
         "--width",
@@ -413,6 +549,7 @@ def run_pipeline(
     motif_set: str | Path = DEFAULT_MOTIF_SET,
     species: str = "human",
     motif_names: Sequence[str] | None = None,
+    motif_panel: str = "all",
     width: int = 7,
     cut_off: float = 1e-4,
     n_background: int = 20,
@@ -469,6 +606,8 @@ def run_pipeline(
         )
     if cut_off is not None and not 0.0 < cut_off < 1.0:
         raise ValueError("cut_off must be between 0 and 1")
+    if motif_panel not in {"all", "curated"}:
+        raise ValueError("motif_panel must be 'all' or 'curated'")
     if footprint_flank < 1 or footprint_bin_size < 1:
         raise ValueError("footprint_flank and footprint_bin_size must be positive")
     if not 1 <= footprint_kmer_length <= 8:
@@ -522,6 +661,7 @@ def run_pipeline(
         motif_set=motif_set,
         species=species,
         motif_names=motif_names,
+        motif_panel=motif_panel,
         width=width,
         cut_off=cut_off,
         n_background=n_background,
@@ -568,6 +708,7 @@ def _run_pipeline_with_data(
     motif_set: str | Path,
     species: str,
     motif_names: Sequence[str] | None,
+    motif_panel: str,
     width: int,
     cut_off: float | None,
     n_background: int,
@@ -612,31 +753,28 @@ def _run_pipeline_with_data(
         raise ValueError(f"obs[{groupby!r}] must contain at least two groups")
     fasta_path = _require_genome_fasta(adata)
 
-    custom_motif_source = Path(str(motif_set)).expanduser().exists()
-    requested_motifs = (
-        list(motif_names)
-        if motif_names is not None
-        else (None if custom_motif_source else list(DEFAULT_MOTIFS))
+    requested_motifs = _resolve_requested_motifs(
+        motif_names,
+        motif_panel=motif_panel,
     )
-    if force_motifs or "Motif_matches" not in adata.varm:
-        add_motif_annotations(
-            adata,
-            motif_set=str(motif_set),
-            name="Motif",
-            species=species,
-            motif_names=requested_motifs,
-            width=width,
-            cut_off=cut_off,
-            genome_fasta=str(fasta_path),
-            threads=threads,
-            force=True,
-            verbose=False,
-        )
-    annotation = get_peak_annotation(adata, "Motif")
+    annotation, motif_annotation_refreshed = _ensure_motif_annotation(
+        adata,
+        motif_set=motif_set,
+        species=species,
+        motif_names=motif_names,
+        motif_panel=motif_panel,
+        width=width,
+        cut_off=cut_off,
+        genome_fasta=fasta_path,
+        force_motifs=force_motifs,
+        threads=threads,
+        verbose=False,
+    )
     resolved_motifs = annotation["motif_names"]
-    if not resolved_motifs:
-        raise ValueError("No motif annotation was produced")
     matches = get_matches(adata, "Motif")
+    if motif_annotation_refreshed:
+        adata.uns.pop("PositiveTFRegulators", None)
+        adata.uns.pop("PositiveTFRegulators_params", None)
 
     existing_background = adata.uns.get("background_peaks")
     background_needs_update = (
@@ -654,7 +792,7 @@ def _run_pipeline_with_data(
     )
     saved_deviation_names = adata.uns.get("MotifMatrix_names")
     deviations_need_update = (
-        force_motifs
+        motif_annotation_refreshed
         or "MotifMatrix_z" not in adata.obsm
         or "MotifMatrix_deviations" not in adata.obsm
         or saved_deviation_names is None
@@ -1020,8 +1158,15 @@ def _run_pipeline_with_data(
         cmap="solarExtra",
         title="Motif marker activity",
     )
+    motif_significance_display = motif_de_significance.reindex(
+        [
+            motif
+            for motif in motif_features
+            if motif in motif_de_significance.index
+        ]
+    )
     motif_de_heatmap_figure = plot_enrich_heatmap(
-        motif_de_significance,
+        motif_significance_display,
         scale_rows=False,
         pal="blueYellow",
         title="Motif DE -log10(FDR)",
@@ -1030,7 +1175,7 @@ def _run_pipeline_with_data(
     )
     motif_enrichment_heatmap_figure = plot_motif_enrich_heatmap(
         peak_annotation_enrichment,
-        n=max(len(motif_names_all), 1),
+        n=max(int(enrichment_top_n), 1),
         cut_off=-1.0,
         pal="comet",
         cluster_cols=False,
@@ -1378,6 +1523,7 @@ def _run_pipeline_with_data(
             "motif_set": str(motif_set),
             "species": species,
             "motifs_requested": requested_motifs,
+            "motif_panel": str(motif_panel),
             "width": int(width),
             "cut_off": cut_off,
             "n_background": int(n_background),
@@ -1406,6 +1552,9 @@ def _run_pipeline_with_data(
         },
         "motif_analysis": {
             "motif_set_used": annotation.get("motif_set"),
+            "motif_panel": str(motif_panel),
+            "motifs_requested": requested_motifs,
+            "annotation_refreshed": bool(motif_annotation_refreshed),
             "motif_names": resolved_motifs,
             "n_motifs": len(resolved_motifs),
             "motif_matches_nnz": int(matches.nnz),
@@ -2729,38 +2878,49 @@ def _collect_marker_table(
 ) -> pd.DataFrame:
     frames: list[pd.DataFrame] = []
     for group in result["groups"]:
-        frame = get_marker_genes(
-            result,
-            group,
-            fdr_threshold=fdr_threshold,
-            log2fc_threshold=log2fc_threshold,
-            top_n=top_n,
-            direction="up",
-        )
-        if frame.empty:
-            frame = get_marker_genes(
+        candidates = [
+            get_marker_genes(
                 result,
                 group,
-                fdr_threshold=0.5,
-                log2fc_threshold=0.0,
+                fdr_threshold=fdr_threshold,
+                log2fc_threshold=log2fc_threshold,
                 top_n=top_n,
                 direction="up",
             )
-        if frame.empty:
-            frame = _fallback_top_markers(result, group, top_n=top_n)
+        ]
+        if len(candidates[0]) < top_n:
+            candidates.append(
+                get_marker_genes(
+                    result,
+                    group,
+                    fdr_threshold=0.5,
+                    log2fc_threshold=0.0,
+                    top_n=top_n,
+                    direction="up",
+                )
+            )
+        frame = _merge_marker_frames(candidates, top_n=top_n)
+        if len(frame) < top_n:
+            candidates.append(
+                _fallback_top_markers(
+                    result,
+                    group,
+                    top_n=top_n,
+                )
+            )
+            frame = _merge_marker_frames(candidates, top_n=top_n)
         if not frame.empty:
             frame = frame.copy()
-            if "MeanDiff" not in frame:
+            mean_diff = frame.get("Mean", 0.0) - frame.get("MeanBGD", 0.0)
+            if "MeanDiff" in frame.columns:
+                frame["MeanDiff"] = mean_diff
+            else:
                 mean_position = (
                     frame.columns.get_loc("MeanBGD") + 1
-                    if "MeanBGD" in frame
+                    if "MeanBGD" in frame.columns
                     else len(frame.columns)
                 )
-                frame.insert(
-                    mean_position,
-                    "MeanDiff",
-                    frame.get("Mean", 0.0) - frame.get("MeanBGD", 0.0),
-                )
+                frame.insert(mean_position, "MeanDiff", mean_diff)
             frame.insert(0, "group", str(group))
             frames.append(frame)
     columns = [
@@ -2779,6 +2939,20 @@ def _collect_marker_table(
         if frames
         else pd.DataFrame(columns=columns)
     )
+
+
+def _merge_marker_frames(
+    frames: Sequence[pd.DataFrame],
+    *,
+    top_n: int,
+) -> pd.DataFrame:
+    nonempty = [frame for frame in frames if not frame.empty]
+    if not nonempty:
+        return pd.DataFrame()
+    merged = pd.concat(nonempty, ignore_index=True)
+    if "name" in merged.columns:
+        merged = merged.drop_duplicates("name", keep="first")
+    return merged.head(max(1, int(top_n))).reset_index(drop=True)
 
 
 def _fallback_top_markers(
@@ -2851,8 +3025,17 @@ def _subset_marker_result(
     feature_names: Sequence[str],
 ) -> dict[str, Any]:
     names, _ = _result_feature_names(result)
-    wanted = {str(name) for name in feature_names}
-    indices = [index for index, name in enumerate(names) if str(name) in wanted]
+    lookup: dict[str, int] = {}
+    for index, name in enumerate(names):
+        lookup.setdefault(str(name), index)
+    indices: list[int] = []
+    seen: set[int] = set()
+    for name in feature_names:
+        index = lookup.get(str(name))
+        if index is None or index in seen:
+            continue
+        seen.add(index)
+        indices.append(index)
     if not indices:
         indices = list(range(min(len(names), 10)))
     features = result["features"]
@@ -3100,6 +3283,7 @@ def main(argv: list[str] | None = None) -> int:
         motif_set=args.motif_set,
         species=args.species,
         motif_names=args.motifs,
+        motif_panel=args.motif_panel,
         width=args.width,
         cut_off=args.cut_off,
         n_background=args.n_background,

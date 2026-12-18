@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from collections.abc import Mapping, Sequence
@@ -868,8 +869,6 @@ def identify_positive_tf_regulators(
        delta quantile.
     """
     require_anndata(adata)
-    if not force and name in adata.uns:
-        return get_positive_tf_regulators(adata, name=name)
     if not 0 < delta_quantile < 1:
         raise ValidationError("delta_quantile must be between 0 and 1")
     if not -1 <= cor_threshold <= 1:
@@ -894,6 +893,41 @@ def identify_positive_tf_regulators(
         motif_names,
         motif_tf_names,
     )
+    gene_values, gene_names, gene_key = _resolve_matrix_and_names(
+        adata,
+        gene_matrix,
+    )
+    input_signature = {
+        "group_by": str(group_by) if group_by is not None else None,
+        "gene_matrix": gene_key,
+        "motif_matrix": motif_key,
+        "reduced_dims": str(reduced_dims),
+        "k": int(k),
+        "knn_iteration": int(knn_iteration),
+        "overlap_cutoff": float(overlap_cutoff),
+        "seed": int(seed),
+        "cor_threshold": float(cor_threshold),
+        "padj_threshold": float(padj_threshold),
+        "delta_quantile": float(delta_quantile),
+        "log2_norm_gene": bool(log2_norm_gene),
+        "log2_norm_motif": bool(log2_norm_motif),
+        "gene_matrix_digest": _matrix_cache_digest(
+            gene_values,
+            gene_names,
+        ),
+        "motif_matrix_digest": _matrix_cache_digest(
+            motif_values,
+            motif_names,
+        ),
+        "motif_tf_names_digest": _names_cache_digest(tf_names),
+    }
+    if not force and name in adata.uns:
+        stored_params = adata.uns.get(f"{name}_params")
+        if (
+            isinstance(stored_params, Mapping)
+            and stored_params.get("input_signature") == input_signature
+        ):
+            return get_positive_tf_regulators(adata, name=name)
     max_delta_groups = _resolve_cell_groups(
         adata,
         n_cells=adata.n_obs,
@@ -1010,6 +1044,7 @@ def identify_positive_tf_regulators(
         "max_delta_threshold": float(delta_threshold),
         "log2_norm_gene": bool(log2_norm_gene),
         "log2_norm_motif": bool(log2_norm_motif),
+        "input_signature": input_signature,
     }
     if verbose:
         log_message(
@@ -1461,6 +1496,52 @@ def _row_correlations_numpy(
         out=np.full(len(index_x), np.nan, dtype=float),
         where=denominator > 0,
     )
+
+
+def _names_cache_digest(names: Sequence[str]) -> str:
+    digest = hashlib.sha256()
+    for name in names:
+        encoded = str(name).encode("utf-8")
+        digest.update(len(encoded).to_bytes(8, "little"))
+        digest.update(encoded)
+    return digest.hexdigest()
+
+
+def _matrix_cache_digest(
+    matrix: sparse.spmatrix | np.ndarray,
+    names: Sequence[str],
+) -> str:
+    digest = hashlib.sha256()
+    digest.update(_names_cache_digest(names).encode("ascii"))
+    digest.update(str(matrix.shape).encode("ascii"))
+    if sparse.issparse(matrix):
+        digest.update(str(matrix.nnz).encode("ascii"))
+        column_sums = np.asarray(matrix.sum(axis=0)).ravel()
+    else:
+        column_sums = np.nansum(
+            np.asarray(matrix, dtype=np.float64),
+            axis=0,
+        )
+    digest.update(
+        np.ascontiguousarray(column_sums, dtype="<f8").tobytes()
+    )
+    n_rows = int(matrix.shape[0])
+    sample_rows = np.unique(
+        np.linspace(
+            0,
+            max(n_rows - 1, 0),
+            num=min(32, n_rows),
+            dtype=np.int64,
+        )
+    )
+    if sample_rows.size:
+        sample = matrix[sample_rows]
+        if sparse.issparse(sample):
+            sample = sample.toarray()
+        digest.update(
+            np.ascontiguousarray(sample, dtype="<f8").tobytes()
+        )
+    return digest.hexdigest()
 
 
 def _matrix_and_names(

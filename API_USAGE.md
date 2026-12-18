@@ -407,8 +407,9 @@ fig = plot_marker_heatmap(
 `feature_labels` 只影响显示，不改变底层矩阵查询。`pipeline_atac.py`
 （以及 `plots_de_scatac.py` 兼容入口）会自动为 peak 热图构造 `peak (gene)`
 标签。设置 `n_top=10` 时，每个 group 内按 FDR
-升序、Log2FC 降序选择前 10 个 marker，按 group 顺序拼接并去重；8 个 group
-最多显示 80 个 feature。热图列保持 group 原顺序，不再对行做全局重排。
+升序、Log2FC 降序选择前 10 个 marker；若严格阈值通过的 marker 不足 10 个，
+则从同组剩余 feature 中按相同排序补齐。结果按 group 顺序拼接并去重；8 个
+group 最多显示 80 个 feature。热图列保持 group 原顺序，不再对行做全局重排。
 
 ![带基因名的 peak 差异 marker 热图](docs/assets/atac-peak-heatmap.png)
 
@@ -571,6 +572,12 @@ fig = marker_heatmap(
     n_top=10,
 )
 ```
+
+`pipeline_atac.py` 默认使用 `--motif-panel all`：`add_motif_annotations()`
+接收 `motif_names=None`，扫描所选数据库全部 motif（human CIS-BP、`width=7`
+下为 1,759 个 PWM、867 个 TF）。`--motif-panel curated` 才使用 8-TF PBMC
+panel，显式 `--motifs` 会覆盖 panel 设置。`--top-n-motifs` 仅控制摘要图，
+不会截断 `MotifMatrix`、motif DE 或 Positive TF 计算。
 
 统一 `pipeline_atac.py` 输出下列 DE 结果，`plots_de_scatac.py` 保留兼容入口：
 
@@ -1376,7 +1383,13 @@ fig = plot_tf_regulators(atac_adata, x="neg_log10_padj")
 5. 同时满足 `cor > 0.5`、`padj < 0.01`、`max_delta > quantile(0.75)` 才标记为
    `YES`。
 
-当前真实数据的 Positive TF 结果：
+`correlate_matrices()` 返回 motif-variant 级结果；上述第 4 步使
+`identify_positive_tf_regulators()` 返回 TF 级判定。新版缓存会记录 motif/gene
+矩阵摘要与全部参数；矩阵、motif 列表或阈值变化后，即使不传 `force=True`
+也会自动重算。需要检查所有 variant 时使用 `cor_gsm_mm`，不要把 Positive TF
+表当成 motif-variant 全表。
+
+仓库中保留的旧版 curated-panel Positive TF 结果（8 个 TF）：
 
 | TF | Motif | Gene | cor | Bonferroni padj | maxDelta | TFRegulator |
 |---|---|---|---:|---:|---:|---|
@@ -1392,10 +1405,13 @@ fig = plot_tf_regulators(atac_adata, x="neg_log10_padj")
 `plot_tf_regulators()` 只对 `YES` 绘制直接文字标注：
 
 ```text
-CEBPA
-Motif: CEBPA_1
-Gene: CEBPA
+CEBPA_1
 ```
+
+默认使用 motif variant 名（`label_column="motif"`），不再附加 TF 或 gene 名称；
+可通过 `label_column="tf"` 改为 TF 名。标注会自动在数据点周围选择不重叠位置，
+并保留所有 YES 标签。`x="cor"` 的竖直虚线位于 `0.0`，火山图仍使用
+`padj_threshold` 对应的 `-log10(FDR)` 参考线。
 
 完整结果见
 [`output/atac/de_plots/positive_tf_regulators.csv`](output/atac/de_plots/positive_tf_regulators.csv)。

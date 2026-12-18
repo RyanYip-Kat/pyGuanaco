@@ -43,9 +43,10 @@ def marker_heatmap(
     """Render a marker-feature heatmap from a differential-analysis result.
 
     When ``n_top`` is provided, features are ranked independently within each
-    group by FDR and Log2FC, then concatenated in group order while preserving
-    the first occurrence of duplicate features. This yields at most
-    ``n_groups * n_top`` rows with visible group-wise marker blocks.
+    group, preferring features that pass ``cut_off`` and then ordering by FDR
+    and Log2FC. If a group has fewer passing features than ``n_top``, remaining
+    ranked features fill that group's block. Blocks are concatenated in group
+    order while preserving the first occurrence of duplicate features.
     """
     assays = se_marker["assays"]
     groups = [str(group) for group in se_marker["groups"]]
@@ -88,14 +89,15 @@ def marker_heatmap(
 
     row_pass = (pass_matrix > 0).sum(axis=1) > 0
     row_variance = np.nanvar(matrix, axis=1)
-    valid_rows = row_pass & (row_variance != 0)
+    row_variable = row_variance != 0
+    valid_rows = row_pass & row_variable
     if n_top is None:
         selected = np.flatnonzero(valid_rows)
     else:
         selected = _select_top_markers_by_group(
             assays,
             pass_matrix,
-            valid_rows,
+            row_variable,
             n_top=int(n_top),
         )
     if selected.size == 0:
@@ -461,16 +463,21 @@ def _select_top_markers_by_group(
     selected: list[int] = []
     seen: set[int] = set()
     for group_index in range(n_groups):
-        eligible = np.flatnonzero(
-            valid_rows & (pass_matrix[:, group_index] > 0)
-        )
+        eligible = np.flatnonzero(valid_rows)
         if eligible.size == 0:
             continue
+        pass_key = np.where(
+            pass_matrix[eligible, group_index] > 0,
+            0,
+            1,
+        )
         fdr_values = fdr[eligible, group_index]
         fdr_key = np.where(np.isfinite(fdr_values), fdr_values, np.inf)
         lfc_values = log2fc[eligible, group_index]
         lfc_key = np.where(np.isfinite(lfc_values), -lfc_values, np.inf)
-        order = np.lexsort((eligible, lfc_key, fdr_key))
+        order = np.lexsort(
+            (eligible, lfc_key, fdr_key, pass_key)
+        )
         for feature_index in eligible[order[:n_top]]:
             index = int(feature_index)
             if index in seen:

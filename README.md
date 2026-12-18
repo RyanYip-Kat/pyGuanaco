@@ -51,7 +51,7 @@
 | scATAC–scRNA 整合 | `add_gene_integration_matrix`、`get_gene_integration_matrix` | 新增 | 纯 Python CCA、锚点映射、`GeneIntegrationMatrix` 与预测标签 |
 | 调控关联 | `add_co_accessibility`、`get_co_accessibility`、`add_peak2gene_links`、`get_peak2gene_links`、`get_group_se`、`correlate_matrices`、`identify_positive_tf_regulators` | 新增/修复 | ArchR 风格 metacell、group-sum 深度归一化、T 检验/BH FDR、方差分位、Positive TF 火山图标注 |
 | Motif/footprint | `add_motif_annotations`、`add_bgd_peaks`、`add_deviations_matrix`、`add_footprints`、`normalize_footprints`、`plot_footprints` | 新增/修复 | Tn5 6-mer bias、`Subtract`/`Divide` 校正、区域化 fragment 读取 |
-| 差异分析与绘图 | `get_marker_features`、`get_marker_genes`、`plot_marker_heatmap`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_peak2gene_heatmap`、`plot_tf_regulators` | 修复/融合 | ArchPy 依赖移除，配色与主题统一为 pyGuanaco 风格，`n_top` 每组独立排序 |
+| 差异分析与绘图 | `get_marker_features`、`get_marker_genes`、`plot_marker_heatmap`、`plot_embedding_features`、`plot_embedding_comparison`、`plot_peak2gene_heatmap`、`plot_tf_regulators` | 修复/融合 | ArchPy 依赖移除，配色与主题统一为 pyGuanaco 风格，`n_top` 每组独立排序并在显著 marker 不足时补齐 |
 | Browser track | `plot_browser_track`、`plot_track` | 修复/增强 | bulk/sc/feature/loop/gene 多轨，Tabix 区域读取，CoA/P2G loops 自动联动 |
 | ATAC QC | `add_atac_qc_metrics`、`flag_atac_qc`、`filter_atac_qc`、`plot_atac_qc_scatter`、`plot_atac_qc_distributions`、`plot_atac_qc_summary` | 新增 | ArchR 对齐 TSS enrichment、nucleosome/promoter/blacklist ratio，流式/并行 fragment 扫描与 QC 图 |
 | Peak2GO 富集 | `GeneSetCollection`、`gene_sets_from_mapping`、`load_msigmetabolismdb`、`run_peak2go_enrichment`、`get_peak2go_results`、`plot_peak2go_enrichment`、`plot_peak2go_pathway_activity`、`peak_enrich_go.py` | 新增 | 内置 human/mouse 代谢 GMT、fragment/Tabix 背景、度归一化 peak→gene、BAG/Module/TF 三路线、peak list/mapping 直入、单细胞通路活性与无重叠 dotplot |
@@ -584,15 +584,16 @@ plot_tf_regulators(atac_adata, x="neg_log10_padj").show()
 
 `get_group_se` 和 `correlate_matrices` 同样只接收 AnnData 对象。
 `plot_tf_regulators` 支持 `cor` 或 `neg_log10_padj` 火山图式横轴；显著 TF 同时
-使用不同 marker 形状和直接文字标注。标注以 `label_column` 指定主标识（默认
-为 TF），并补充与之对应的 motif variant 和 gene 名称；例如
-`CEBPA / Motif: CEBPA_1 / Gene: CEBPA`。
+使用不同 marker 形状和直接文字标注。默认 `label_column="motif"`，YES 点只显示
+motif variant 名，例如 `CEBPA_1`，不再拼接 TF 或 gene 名；也可显式改为
+`label_column="tf"`。标签会自动避让其他标签与数据点，全部保留而不静默丢弃。
+当 `x="cor"` 时，相关性竖虚线固定在 `0.0`；x 轴范围也会包含该参考线。
 
 ![Positive TF-Regulator 散点图：相关性与 cluster 间 maxDelta](docs/assets/positive-tf-regulators.png)
 
 *图 5：`plot_tf_regulators(x="cor")`。显著 TF 使用菱形和 `stallion` 红色，并直接
-标出 TF、motif 和 gene；灰色为 `NO`，两条虚线分别对应相关性和 `max_delta`
-阈值。*
+标出 motif 名称；灰色为 `NO`，竖向虚线对应相关性 `0.0`，横向虚线对应
+`max_delta` 阈值。*
 
 ![Positive TF-Regulator 火山图：显著性、效应量与直接标签](docs/assets/positive-tf-regulators-volcano.png)
 
@@ -664,9 +665,9 @@ heatmap = marker_heatmap(
 
 *图 7：`marker_heatmap()` / `plot_marker_heatmap()` 的 peak marker 热图。行标签
 采用 `peak (gene)` 格式，例如 `chr2:1509107-1510197 (AC141930.2;TPO)`，同时
-保留原始 peak 特征名用于矩阵查询。`n_top=10` 会在每个 group 内按 FDR、
-Log2FC 排序并取前 10 个，再按 group 顺序合并去重；8 个 group 最多显示
-80 行，列保持 group 顺序以形成清晰的块状 marker 结构。*
+保留原始 peak 特征名用于矩阵查询。`n_top=10` 会在每个 group 内优先选择通过
+阈值的 marker，再按 FDR、Log2FC 排序并补齐到 10 个，按 group 顺序合并去重；
+8 个 group 最多显示 80 行，列保持 group 顺序以形成清晰的块状 marker 结构。*
 
 差异分析返回的 assay 字段：
 
@@ -1171,7 +1172,7 @@ trajectory = get_trajectory(
   --embedding-key X_umap \
   --force \
   --motif-set cisbp \
-  --motifs GATA1 CEBPA SPI1 PAX5 IRF4 STAT1 NFKB1 EBF1 \
+  --motif-panel all \
   --n-background 20 \
   --top-n-motifs 8 \
   --top-n-markers 10 \
@@ -1185,6 +1186,18 @@ trajectory = get_trajectory(
   --footprint-normalization Subtract \
   --figure-format png
 ```
+
+motif 扫描与展示范围分开控制：
+
+- 默认 `--motif-panel all`，把所选数据库的全部 motif PWM 交给
+  `add_motif_annotations()`；human CIS-BP 在 `--width 7` 下包含 1,759 个 motif
+  variants、867 个 TF；
+- 显式 `--motifs` 会覆盖 `--motif-panel`，只扫描指定 TF/motif；
+- `--motif-panel curated` 才启用旧的 8-TF PBMC panel；
+- `--top-n-motifs` 只限制 embedding、dotplot、matrix summary、trajectory 和
+  footprint 等摘要图，不会截断 `Motif_matches`、`MotifMatrix` 或 motif DE；
+- 当 motif 来源、panel、宽度、cutoff 或自定义文件发生变化时，pipeline 会
+  自动识别旧注释失效并重新扫描；`--force-motifs` 仍可强制重建。
 
 如果 H5AD 没有 `uns["fragments_path"]`，或者需要暂时跳过片段扫描，可以传入
 `--skip-footprints`；不提供 RNA 时可加 `--skip-integration`。无头环境无法使用
@@ -1267,7 +1280,7 @@ output/atac/pipeline/
 此前独立脚本生成的历史结果仍保留在 `output/atac/de_plots/`；新运行默认写入
 `output/atac/pipeline/`。
 
-当前真实 ATAC 数据的差异分析结果：
+仓库中保留的历史 curated-panel 真实数据结果（8 个 TF、28 个 motif variants）：
 
 | 矩阵 | 检验 feature 数 | marker 行数（最多 8×10） | 唯一 marker 数 |
 |---|---:|---:|---:|
@@ -1275,8 +1288,9 @@ output/atac/pipeline/
 | GeneScoreMatrix | 60,649 | 70 | 62 |
 | MotifMatrix | 28 | 32 | 19 |
 
-marker 行数不是固定 80，是因为部分 cluster 的显著上调 marker 少于 10 个，且同一个
-marker 可能同时属于多个 cluster；表格按 cluster 顺序保留并去重。
+marker 表会为每个 group 独立排序并补足到 `top_n_markers`：优先收录通过阈值的
+marker，再按 FDR 和 Log2FC 补齐；同一个 marker 同时属于多个 cluster 时只保留
+首次出现，因此最多有 `n_groups × top_n_markers` 行，但可能因跨组重复而更少。
 
 | 输出 | 说明 |
 |---|---|
@@ -1308,8 +1322,9 @@ marker 可能同时属于多个 cluster；表格按 cluster 顺序保留并去�
 
 ![MotifMatrix 差异 marker 热图](docs/assets/motif-marker-heatmap.png)
 
-*图 15：MotifMatrix DE marker 热图。当前 28 个 motif 中，各 cluster 共享或独占
-的显著 marker 去重后为 19 行。*
+*图 15：旧版 curated 8-TF panel 的 MotifMatrix DE marker 热图。当前代码默认扫描
+完整 CIS-BP 数据库，重新运行后会得到更完整的 motif matrix 和按 cluster 分块的
+top-N marker 热图。*
 
 ![MotifMatrix 直接矩阵均值热图](docs/assets/motif-marker-matrix-heatmap.png)
 

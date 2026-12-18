@@ -595,7 +595,7 @@ def plot_tf_regulators(
     x: str = "cor",
     y: str = "max_delta",
     label_positive: bool = True,
-    label_column: str = "tf",
+    label_column: str = "motif",
     show_thresholds: bool = True,
     max_labels: int | None = None,
     title: str | None = None,
@@ -606,7 +606,9 @@ def plot_tf_regulators(
 
     ``x="neg_log10_padj"`` produces a volcano-style view. Significant TFs are
     distinguished by both marker shape/color and direct text annotations, so
-    labels remain readable without relying on color alone.
+    labels remain readable without relying on color alone. Labels default to
+    motif names, avoid other labels and data points, and use a zero-correlation
+    reference line for ``x="cor"``.
     """
     frame, params = _resolve_tf_regulator_frame(result_or_adata)
     if "TFRegulator" not in frame:
@@ -637,6 +639,28 @@ def plot_tf_regulators(
     positive = frame["TFRegulator"].astype(str).str.upper().to_numpy() == "YES"
     finite = np.isfinite(x_values) & np.isfinite(y_values)
     positive &= finite
+    figure_width = int(kwargs.get("width", 680))
+    figure_height = int(kwargs.get("height", 500))
+    figure_margin = {"l": 85, "r": 55, "t": 60, "b": 70}
+    margin_override = kwargs.get("margin")
+    if isinstance(margin_override, Mapping):
+        figure_margin.update(
+            {key: int(value) for key, value in margin_override.items()}
+        )
+    x_reference, y_reference = _tf_axis_reference_values(
+        frame,
+        params=params,
+        x=x,
+        y=y,
+    )
+    x_axis_range = _padded_axis_range(
+        x_values[finite],
+        include=() if x_reference is None else (x_reference,),
+    )
+    y_axis_range = _padded_axis_range(
+        y_values[finite],
+        include=() if y_reference is None else (y_reference,),
+    )
     hover_text = _tf_regulator_hover(frame)
     positive_color = get_discrete_colors("stallion", n=2)[0]
     other_color = "#A7A7A7"
@@ -692,17 +716,31 @@ def plot_tf_regulators(
                 label_indices = label_indices[order][: int(max_labels)]
             else:
                 label_indices = label_indices[: int(max_labels)]
-        for index in label_indices:
+        placements = _plan_tf_regulator_annotations(
+            frame,
+            label_indices,
+            x_values=x_values,
+            y_values=y_values,
+            positive=positive,
+            x_range=x_axis_range,
+            y_range=y_axis_range,
+            figure_width=figure_width,
+            figure_height=figure_height,
+            margin=figure_margin,
+            label_column=label_column,
+            base_size=base_size,
+        )
+        for placement in placements:
+            index = int(placement["index"])
             figure.add_annotation(
                 x=float(x_values[index]),
                 y=float(y_values[index]),
-                text=_tf_regulator_annotation_text(
-                    frame.iloc[index],
-                    primary_column=label_column,
-                ),
+                text=str(placement["text"]),
                 showarrow=False,
-                xshift=8,
-                yshift=8,
+                xshift=int(placement["xshift"]),
+                yshift=int(placement["yshift"]),
+                xanchor=str(placement["xanchor"]),
+                yanchor=str(placement["yanchor"]),
                 font={
                     "family": "sans-serif",
                     "size": max(8, int(base_size) + 1),
@@ -739,11 +777,17 @@ def plot_tf_regulators(
     }
     figure.update_layout(
         title=title or "Positive TF regulators",
-        width=680,
-        height=500,
-        xaxis={"title": x_titles.get(x, x)},
-        yaxis={"title": y_titles.get(y, y)},
-        margin={"l": 85, "r": 55, "t": 60, "b": 70},
+        width=figure_width,
+        height=figure_height,
+        xaxis={
+            "title": x_titles.get(x, x),
+            "range": list(x_axis_range),
+        },
+        yaxis={
+            "title": y_titles.get(y, y),
+            "range": list(y_axis_range),
+        },
+        margin=figure_margin,
         hovermode="closest",
     )
     apply_plotly_theme(figure, base_size=base_size)
@@ -1242,25 +1286,243 @@ def _tf_regulator_annotation_text(
     *,
     primary_column: str,
 ) -> str:
-    """Build a multiline label with TF, motif, and gene identifiers."""
+    """Return the selected single-line feature label."""
     primary = row.get(primary_column)
     if primary is None or pd.isna(primary) or not str(primary).strip():
         return ""
-    lines = [str(primary).strip()]
-    for column, title in (
-        ("tf", "TF"),
-        ("motif", "Motif"),
-        ("gene", "Gene"),
-    ):
-        if column == primary_column:
+    return str(primary).strip()
+
+
+def _padded_axis_range(
+    values: Sequence[float] | np.ndarray,
+    *,
+    include: Sequence[float] = (),
+) -> tuple[float, float]:
+    array = np.asarray(values, dtype=float).ravel()
+    finite = array[np.isfinite(array)]
+    included = np.asarray(include, dtype=float).ravel()
+    included = included[np.isfinite(included)]
+    if finite.size or included.size:
+        combined = np.concatenate([finite, included])
+        lower = float(np.min(combined))
+        upper = float(np.max(combined))
+    else:
+        lower, upper = -1.0, 1.0
+    span = upper - lower
+    if span <= 0:
+        span = max(abs(lower) * 0.2, 0.2)
+    padding = span * 0.12
+    return lower - padding, upper + padding
+
+
+def _plan_tf_regulator_annotations(
+    frame: pd.DataFrame,
+    label_indices: np.ndarray,
+    *,
+    x_values: np.ndarray,
+    y_values: np.ndarray,
+    positive: np.ndarray,
+    x_range: tuple[float, float],
+    y_range: tuple[float, float],
+    figure_width: int,
+    figure_height: int,
+    margin: Mapping[str, float],
+    label_column: str,
+    base_size: int,
+) -> list[dict[str, Any]]:
+    """Place positive labels without dropping them or overlapping labels/markers."""
+    finite = np.isfinite(x_values) & np.isfinite(y_values)
+    if not finite.any() or label_indices.size == 0:
+        return []
+
+    plot_left = float(margin.get("l", 85.0)) + 8.0
+    plot_right = float(figure_width) - float(margin.get("r", 55.0)) - 8.0
+    plot_bottom = float(margin.get("b", 70.0)) + 8.0
+    plot_top = float(figure_height) - float(margin.get("t", 60.0)) - 8.0
+    if plot_right <= plot_left:
+        plot_left, plot_right = 0.0, float(max(figure_width, 1))
+    if plot_top <= plot_bottom:
+        plot_bottom, plot_top = 0.0, float(max(figure_height, 1))
+
+    def to_pixels(x_values_part: np.ndarray, y_values_part: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        x_span = max(float(x_range[1] - x_range[0]), np.finfo(float).eps)
+        y_span = max(float(y_range[1] - y_range[0]), np.finfo(float).eps)
+        px = plot_left + (
+            (np.asarray(x_values_part, dtype=float) - float(x_range[0]))
+            / x_span
+        ) * (plot_right - plot_left)
+        py = plot_bottom + (
+            (np.asarray(y_values_part, dtype=float) - float(y_range[0]))
+            / y_span
+        ) * (plot_top - plot_bottom)
+        return px, py
+
+    all_px, all_py = to_pixels(x_values[finite], y_values[finite])
+    occupied: list[tuple[float, float, float, float]] = []
+    finite_indices = np.flatnonzero(finite)
+    for local_index, original_index in enumerate(finite_indices):
+        radius = 6.0 if positive[original_index] else 5.0
+        center_x = float(all_px[local_index])
+        center_y = float(all_py[local_index])
+        occupied.append(
+            (
+                center_x - radius,
+                center_x + radius,
+                center_y - radius,
+                center_y + radius,
+            )
+        )
+
+    font_size = max(8, int(base_size) + 1)
+    base_distance = max(10.0, float(font_size) * 0.85)
+    ring_step = max(22.0, float(font_size) * 2.5)
+    candidates: list[tuple[int, int, str, str]] = []
+    for ring in range(12):
+        distance = round(base_distance + ring * ring_step)
+        candidates.extend(
+            [
+                (distance, distance, "left", "bottom"),
+                (distance, -distance, "left", "top"),
+                (-distance, distance, "right", "bottom"),
+                (-distance, -distance, "right", "top"),
+                (0, distance + 2, "center", "bottom"),
+                (0, -distance - 2, "center", "top"),
+                (distance, 0, "left", "middle"),
+                (-distance, 0, "right", "middle"),
+            ]
+        )
+
+    def box_for(
+        point_x: float,
+        point_y: float,
+        xshift: int,
+        yshift: int,
+        xanchor: str,
+        yanchor: str,
+        text_width: float,
+        text_height: float,
+    ) -> tuple[float, float, float, float]:
+        anchor_x = point_x + float(xshift)
+        anchor_y = point_y + float(yshift)
+        if xanchor == "right":
+            left, right = anchor_x - text_width, anchor_x
+        elif xanchor == "center":
+            left = anchor_x - text_width / 2.0
+            right = anchor_x + text_width / 2.0
+        else:
+            left, right = anchor_x, anchor_x + text_width
+        if yanchor == "top":
+            bottom, top = anchor_y - text_height, anchor_y
+        elif yanchor == "middle":
+            bottom = anchor_y - text_height / 2.0
+            top = anchor_y + text_height / 2.0
+        else:
+            bottom, top = anchor_y, anchor_y + text_height
+        return left, right, bottom, top
+
+    def overlap_area(
+        first: tuple[float, float, float, float],
+        second: tuple[float, float, float, float],
+    ) -> float:
+        overlap_x = min(first[1], second[1]) - max(first[0], second[0])
+        overlap_y = min(first[3], second[3]) - max(first[2], second[2])
+        if overlap_x <= 0 or overlap_y <= 0:
+            return 0.0
+        return float(overlap_x * overlap_y)
+
+    selected_px, selected_py = to_pixels(
+        x_values[label_indices],
+        y_values[label_indices],
+    )
+    placements: list[dict[str, Any]] = []
+    for local_index, index in enumerate(label_indices):
+        text = _tf_regulator_annotation_text(
+            frame.iloc[int(index)],
+            primary_column=label_column,
+        )
+        if not text:
             continue
-        value = row.get(column)
-        if value is None or pd.isna(value):
+        point_x = float(selected_px[local_index])
+        point_y = float(selected_py[local_index])
+        text_width = max(24.0, len(text) * float(font_size) * 0.62 + 8.0)
+        text_height = float(font_size) + 8.0
+        chosen: tuple[int, int, str, str] | None = None
+        chosen_box: tuple[float, float, float, float] | None = None
+        best_score = np.inf
+        for candidate in candidates:
+            box = box_for(
+                point_x,
+                point_y,
+                *candidate,
+                text_width,
+                text_height,
+            )
+            outside = (
+                max(0.0, plot_left - box[0])
+                + max(0.0, box[1] - plot_right)
+                + max(0.0, plot_bottom - box[2])
+                + max(0.0, box[3] - plot_top)
+            )
+            overlap = sum(overlap_area(box, other) for other in occupied)
+            score = overlap + outside * 10_000.0
+            if score < best_score:
+                best_score = score
+                chosen = candidate
+                chosen_box = box
+            if score == 0.0:
+                break
+        if chosen is None or chosen_box is None:
             continue
-        text = str(value).strip()
-        if text:
-            lines.append(f"{title}: {text}")
-    return "<br>".join(lines)
+        xshift, yshift, xanchor, yanchor = chosen
+        placements.append(
+            {
+                "index": int(index),
+                "text": text,
+                "xshift": xshift,
+                "yshift": yshift,
+                "xanchor": xanchor,
+                "yanchor": yanchor,
+            }
+        )
+        occupied.append(chosen_box)
+    return placements
+
+
+def _tf_axis_reference_values(
+    frame: pd.DataFrame,
+    *,
+    params: Mapping[str, Any],
+    x: str,
+    y: str,
+) -> tuple[float | None, float | None]:
+    padj_threshold = float(params.get("padj_threshold", 0.01))
+    x_reference: float | None = None
+    if x == "cor":
+        x_reference = 0.0
+    elif x == "neg_log10_padj":
+        x_reference = float(
+            -np.log10(max(padj_threshold, np.finfo(float).tiny))
+        )
+    elif x == "padj":
+        x_reference = padj_threshold
+
+    y_reference: float | None = None
+    if y == "max_delta":
+        delta_threshold = params.get("max_delta_threshold")
+        if delta_threshold is None and "max_delta" in frame:
+            values = pd.to_numeric(
+                frame["max_delta"],
+                errors="coerce",
+            ).to_numpy(dtype=float)
+            values = values[np.isfinite(values)]
+            delta_threshold = (
+                float(np.quantile(values, 0.75))
+                if values.size
+                else None
+            )
+        if delta_threshold is not None and np.isfinite(delta_threshold):
+            y_reference = float(delta_threshold)
+    return x_reference, y_reference
 
 
 def _add_tf_threshold_lines(
@@ -1271,41 +1533,22 @@ def _add_tf_threshold_lines(
     x: str,
     y: str,
 ) -> None:
-    cor_threshold = float(params.get("cor_threshold", 0.5))
-    padj_threshold = float(params.get("padj_threshold", 0.01))
-    if x == "cor":
+    x_reference, y_reference = _tf_axis_reference_values(
+        frame,
+        params=params,
+        x=x,
+        y=y,
+    )
+    if x_reference is not None:
         figure.add_vline(
-            x=cor_threshold,
+            x=x_reference,
             line={"color": "#666666", "width": 0.9, "dash": "dash"},
         )
-    elif x == "neg_log10_padj":
-        figure.add_vline(
-            x=float(-np.log10(max(padj_threshold, np.finfo(float).tiny))),
+    if y_reference is not None:
+        figure.add_hline(
+            y=y_reference,
             line={"color": "#666666", "width": 0.9, "dash": "dash"},
         )
-    elif x == "padj":
-        figure.add_vline(
-            x=padj_threshold,
-            line={"color": "#666666", "width": 0.9, "dash": "dash"},
-        )
-
-    if y == "max_delta":
-        delta_threshold = params.get("max_delta_threshold")
-        if delta_threshold is None and "max_delta" in frame:
-            values = pd.to_numeric(
-                frame["max_delta"], errors="coerce"
-            ).to_numpy(dtype=float)
-            values = values[np.isfinite(values)]
-            delta_threshold = (
-                float(np.quantile(values, 0.75))
-                if values.size
-                else None
-            )
-        if delta_threshold is not None and np.isfinite(delta_threshold):
-            figure.add_hline(
-                y=float(delta_threshold),
-                line={"color": "#666666", "width": 0.9, "dash": "dash"},
-            )
 
 
 __all__ = [

@@ -1,9 +1,7 @@
-import anndata as ad
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import pytest
-from scipy import sparse
 
 from pyguanaco.data import SingleCellView
 from pyguanaco.de import get_marker_features
@@ -241,6 +239,58 @@ def test_marker_heatmap_selects_n_top_per_group_and_preserves_group_order():
     assert matrix.columns.tolist() == groups
     assert np.asarray(figure.data[0].z).shape == (n_groups * n_top, n_groups)
     assert list(figure.data[0].y) == names
+
+
+def test_marker_heatmap_fills_each_group_to_n_top_below_cutoff():
+    n_groups = 8
+    n_top = 10
+    n_features = n_groups * n_top
+    groups = [f"G{index + 1}" for index in range(n_groups)]
+    names = [f"F{index:03d}" for index in range(n_features)]
+    fdr = np.full((n_features, n_groups), 0.9, dtype=float)
+    log2fc = np.full((n_features, n_groups), 0.1, dtype=float)
+    mean = np.ones((n_features, n_groups), dtype=float)
+    for group_index in range(n_groups):
+        start = group_index * n_top
+        stop = start + n_top
+        fdr[start:stop, group_index] = np.array(
+            [0.001, 0.005, *np.linspace(0.02, 0.09, n_top - 2)]
+        )
+        log2fc[start:stop, group_index] = 1.5
+        mean[start:stop, group_index] = 3.0
+    result = {
+        "features": pd.DataFrame(
+            {"name": names, "seqnames": ["feature"] * n_features}
+        ),
+        "groups": groups,
+        "assays": {
+            "FDR": fdr,
+            "Log2FC": log2fc,
+            "Mean": mean,
+            "MeanBGD": np.ones_like(mean),
+            "MeanDiff": mean - 1.0,
+            "Pval": fdr,
+            "AUC": np.full_like(mean, 0.8),
+        },
+        "params": {"useMatrix": "MotifMatrix"},
+    }
+
+    matrix = marker_heatmap(
+        result,
+        cut_off="FDR <= 0.01 & Log2FC >= 0.5",
+        n_top=n_top,
+        return_matrix=True,
+    )
+    figure = marker_heatmap(
+        result,
+        cut_off="FDR <= 0.01 & Log2FC >= 0.5",
+        n_top=n_top,
+    )
+
+    assert matrix.shape == (n_groups * n_top, n_groups)
+    assert matrix.index.tolist() == names
+    assert matrix.columns.tolist() == groups
+    assert np.asarray(figure.data[0].z).shape == (n_groups * n_top, n_groups)
 
 
 def test_marker_heatmap_legacy_binary_sort_keeps_all_selected_features():

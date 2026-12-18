@@ -170,9 +170,7 @@ def test_script_runs_positive_tf_analysis_and_returns_plots(regulatory_adata):
             "positive_tf_regulators.png"
         ].layout.annotations
     }
-    assert annotations == {
-        "CEBPA<br>Motif: CEBPA_1<br>Gene: CEBPA"
-    }
+    assert annotations == {"CEBPA_1"}
     assert "PositiveTFRegulators" in regulatory_adata.uns
 
 

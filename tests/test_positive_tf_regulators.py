@@ -194,6 +194,35 @@ def test_identify_positive_tf_regulators_deduplicates_variants_and_roundtrips(
     ]
 
 
+def test_identify_positive_tf_recomputes_when_motif_matrix_changes(
+    tf_regulator_adata,
+):
+    kwargs = {
+        "group_by": "group",
+        "gene_matrix": "GeneScoreMatrix",
+        "motif_matrix": "MotifMatrix",
+        "reduced_dims": "X_lsi",
+        "k": 2,
+        "knn_iteration": 24,
+        "overlap_cutoff": 0.0,
+        "log2_norm_gene": False,
+        "log2_norm_motif": False,
+    }
+    first = footprinting.identify_positive_tf_regulators(
+        tf_regulator_adata,
+        **kwargs,
+    )
+    assert first.loc[first["tf"] == "CEBPA", "motif"].tolist() == ["CEBPA_1"]
+
+    tf_regulator_adata.obsm["MotifMatrix_z"][:, 0] = 0.0
+    second = footprinting.identify_positive_tf_regulators(
+        tf_regulator_adata,
+        **kwargs,
+    )
+
+    assert second.loc[second["tf"] == "CEBPA", "motif"].tolist() == ["CEBPA_2"]
+
+
 def test_identify_uses_archr_log2_normalization_defaults(tf_regulator_adata):
     footprinting.identify_positive_tf_regulators(
         tf_regulator_adata,
@@ -211,7 +240,7 @@ def test_identify_uses_archr_log2_normalization_defaults(tf_regulator_adata):
     assert params["log2_norm_motif"] is True
 
 
-def test_plot_tf_regulators_labels_positive_tf_names_directly(
+def test_plot_tf_regulators_labels_positive_motif_names_directly(
     tf_regulator_adata,
 ):
     footprinting.identify_positive_tf_regulators(
@@ -253,13 +282,116 @@ def test_plot_tf_regulators_labels_positive_tf_names_directly(
     annotation_text = {
         annotation.text for annotation in figure.layout.annotations
     }
-    assert annotation_text == {
-        "CEBPA<br>Motif: CEBPA_1<br>Gene: CEBPA"
-    }
+    assert annotation_text == {"CEBPA_1"}
     assert {
         annotation.text for annotation in motif_labeled.layout.annotations
-    } == {"CEBPA_1<br>TF: CEBPA<br>Gene: CEBPA"}
+    } == {"CEBPA_1"}
+    assert {
+        annotation.text for annotation in volcano.layout.annotations
+    } == {"CEBPA"}
     assert all(
         np.isfinite(np.asarray(volcano.data[-1].x, dtype=float))
     )
     assert len(unlabeled.layout.annotations) == 0
+
+
+def test_plot_tf_regulators_uses_zero_correlation_reference_line():
+    frame = pd.DataFrame(
+        {
+            "tf": ["TF_A", "TF_B"],
+            "motif": ["TF_A_1", "TF_B_1"],
+            "gene": ["TF_A", "TF_B"],
+            "cor": [0.8, -0.3],
+            "pval": [1e-6, 0.2],
+            "padj": [2e-6, 0.4],
+            "max_delta": [3.0, 1.0],
+            "TFRegulator": ["YES", "NO"],
+        }
+    )
+
+    figure = plots.plot_tf_regulators(
+        frame,
+        x="cor",
+        show_thresholds=True,
+    )
+    volcano = plots.plot_tf_regulators(
+        frame,
+        x="neg_log10_padj",
+        show_thresholds=True,
+    )
+
+    correlation_lines = [
+        float(shape.x0)
+        for shape in figure.layout.shapes
+        if shape.xref == "x"
+        and shape.x0 is not None
+        and shape.x0 == shape.x1
+    ]
+    volcano_lines = [
+        float(shape.x0)
+        for shape in volcano.layout.shapes
+        if shape.xref == "x"
+        and shape.x0 is not None
+        and shape.x0 == shape.x1
+    ]
+    assert correlation_lines == [0.0]
+    assert volcano_lines == pytest.approx([2.0])
+    assert figure.layout.xaxis.range[0] < 0.0 < figure.layout.xaxis.range[1]
+
+
+def test_plot_tf_regulators_avoids_overlapping_positive_labels():
+    frame = pd.DataFrame(
+        {
+            "tf": ["TF_A", "TF_B", "TF_C", "TF_D", "TF_E"],
+            "motif": ["TF_A_1", "TF_B_1", "TF_C_1", "TF_D_1", "TF_E_1"],
+            "gene": ["TF_A", "TF_B", "TF_C", "TF_D", "TF_E"],
+            "cor": [0.8] * 5,
+            "pval": [1e-6] * 5,
+            "padj": [2e-6] * 5,
+            "max_delta": [3.0] * 5,
+            "TFRegulator": ["YES"] * 5,
+        }
+    )
+
+    figure = plots.plot_tf_regulators(
+        frame,
+        x="cor",
+        show_thresholds=False,
+    )
+    annotations = list(figure.layout.annotations)
+    assert {annotation.text for annotation in annotations} == {
+        "TF_A_1",
+        "TF_B_1",
+        "TF_C_1",
+        "TF_D_1",
+        "TF_E_1",
+    }
+
+    boxes = []
+    for annotation in annotations:
+        font_size = int(annotation.font.size or 9)
+        width = max(24.0, len(annotation.text) * font_size * 0.62 + 6.0)
+        height = font_size + 7.0
+        shift_x = float(annotation.xshift or 0.0)
+        shift_y = float(annotation.yshift or 0.0)
+        x_anchor = annotation.xanchor or "left"
+        y_anchor = annotation.yanchor or "middle"
+        if x_anchor == "right":
+            left, right = shift_x - width, shift_x
+        elif x_anchor == "center":
+            left, right = shift_x - width / 2.0, shift_x + width / 2.0
+        else:
+            left, right = shift_x, shift_x + width
+        if y_anchor == "top":
+            bottom, top = shift_y - height, shift_y
+        elif y_anchor == "middle":
+            bottom, top = shift_y - height / 2.0, shift_y + height / 2.0
+        else:
+            bottom, top = shift_y, shift_y + height
+        boxes.append((left, right, bottom, top))
+
+    for index, first in enumerate(boxes):
+        for second in boxes[index + 1 :]:
+            overlap_x = min(first[1], second[1]) - max(first[0], second[0])
+            overlap_y = min(first[3], second[3]) - max(first[2], second[2])
+            assert overlap_x <= 1.0 or overlap_y <= 1.0

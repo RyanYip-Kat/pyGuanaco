@@ -183,6 +183,9 @@ def test_pipeline_atac_merged_flow_writes_integrated_imputation_and_de_outputs(
     )
 
     assert manifest["status"] == "success"
+    assert manifest["parameters"]["motif_panel"] == "all"
+    assert manifest["motif_analysis"]["motif_panel"] == "all"
+    assert manifest["motif_analysis"]["annotation_refreshed"] is True
     assert manifest["integration"]["status"] == "success"
     assert manifest["integration"]["matrix_name"] == "GeneIntegrationMatrix"
     assert manifest["integration"]["n_output_genes"] == 4
@@ -344,6 +347,7 @@ def test_plots_de_scatac_delegates_to_unified_pipeline(monkeypatch):
     assert captured["kwargs"]["top_n_markers"] == 3
     assert captured["kwargs"]["max_cells"] == 7
     assert captured["kwargs"]["include_fragment_plots"] is True
+    assert captured["kwargs"]["motif_panel"] == "all"
     assert captured["kwargs"]["verbose"] is False
 
 
