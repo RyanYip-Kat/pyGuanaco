@@ -1,0 +1,2 @@
+group,n_cells,n_pass,n_fail,pass_rate,nFrags_median,nPeaks_median,nCounts_median,TSSEnrichment_median,ReadsInTSS_median,nMonoFrags_median,nDiFrags_median,nMultiFrags_median,NucleosomeRatio_median,ReadsInPromoter_median,PromoterRatio_median,BlacklistRatio_median,fail_high_nFrags,fail_low_TSSEnrichment,fail_low_nFrags
+UVR-17-Q-ATAC,5159,5137,22,0.9957356076759062,7720.0,3054.0,6460.0,12.78,760.0,2948.0,4283.0,466.0,1.625,4065.0,0.2689293849658314,0.00010642826734780758,2,12,9

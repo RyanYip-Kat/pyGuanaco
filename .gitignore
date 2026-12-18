@@ -11,4 +11,5 @@ testdata/*.h5ad
 testdata/**/*.h5ad
 output/**/*.h5ad
 outputs/**/*.h5ad
+output/atac/pipeline/motif_deviation_z.csv
 codex_resume.log

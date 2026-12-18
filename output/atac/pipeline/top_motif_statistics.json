@@ -1,7 +1,7 @@
 {
   "kruskal_wallis": {
     "comparison": null,
-    "effect_size": 0.5890036394436117,
+    "effect_size": 0.7408671465481591,
     "facets": [],
     "formula": null,
     "metadata": {
@@ -24,7 +24,7 @@
     "pvalue": 0.0,
     "pvalue_corrected": 0.0,
     "pvalues": {},
-    "statistic": 3040.9577467740437,
+    "statistic": 3823.206671869568,
     "test": "Kruskal-Wallis"
   }
 }
